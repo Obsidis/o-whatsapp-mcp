@@ -43,6 +43,8 @@ type Client struct {
 
 	lastSync atomic.Int64 // unix nano del último evento de sincronización
 	synced   atomic.Int64 // mensajes guardados en esta ejecución
+
+	syncingContacts atomic.Bool
 }
 
 // Open abre la sesión de whatsmeow (sin conectar todavía).
@@ -208,12 +210,13 @@ func (c *Client) handle(raw any) {
 	case *events.HistorySync:
 		c.onHistory(ctx, evt)
 	case *events.Connected:
-		go c.syncDirectory()
+		go c.syncContacts()
+		go c.syncGroups()
 	case *events.AppStateSyncComplete:
 		// La agenda llega por app state, después de conectar: recién acá
-		// están los nombres de los contactos.
+		// están los nombres de los contactos. Solo lee la base local.
 		c.lastSync.Store(time.Now().UnixNano())
-		go c.syncDirectory()
+		go c.syncContacts()
 	case *events.PushName:
 		c.saveContact(ctx, evt.JID, store.Contact{PushName: evt.NewPushName})
 	case *events.Contact:
@@ -372,26 +375,39 @@ func (c *Client) onHistory(ctx context.Context, evt *events.HistorySync) {
 	c.lastSync.Store(time.Now().UnixNano())
 }
 
-// syncDirectory copia la agenda y los nombres de grupos a la base local.
-func (c *Client) syncDirectory() {
+// syncContacts copia la agenda de whatsmeow a la base local. No usa la red.
+func (c *Client) syncContacts() {
+	if !c.syncingContacts.CompareAndSwap(false, true) {
+		return
+	}
+	defer c.syncingContacts.Store(false)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if contacts, err := c.cli.Store.Contacts.GetAllContacts(ctx); err != nil {
+	contacts, err := c.cli.Store.Contacts.GetAllContacts(ctx)
+	if err != nil {
 		c.log.Warnf("no pude leer la agenda: %v", err)
-	} else {
-		for j, info := range contacts {
-			name := info.FullName
-			if name == "" {
-				name = info.BusinessName
-			}
-			c.saveContact(ctx, j, store.Contact{FullName: name, PushName: info.PushName})
-		}
+		return
 	}
-	if groups, err := c.cli.GetJoinedGroups(ctx); err != nil {
-		c.log.Warnf("no pude leer los grupos: %v", err)
-	} else {
-		for _, g := range groups {
-			c.saveGroup(ctx, g.JID, g.GroupName.Name)
+	for j, info := range contacts {
+		name := info.FullName
+		if name == "" {
+			name = info.BusinessName
 		}
+		c.saveContact(ctx, j, store.Contact{FullName: name, PushName: info.PushName})
+	}
+}
+
+// syncGroups pide a WhatsApp los grupos y guarda sus nombres. Se llama
+// una vez por conexión.
+func (c *Client) syncGroups() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	groups, err := c.cli.GetJoinedGroups(ctx)
+	if err != nil {
+		c.log.Warnf("no pude leer los grupos: %v", err)
+		return
+	}
+	for _, g := range groups {
+		c.saveGroup(ctx, g.JID, g.GroupName.Name)
 	}
 }
