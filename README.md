@@ -1,70 +1,89 @@
+<p align="center"><img src="assets/logo.svg" width="96" alt="wa-mcp logo"></p>
+
 # wa-mcp
 
-Servidor MCP local para leer y buscar en tu WhatsApp personal desde Claude Code, y para mandar respuestas de texto que vos revisás antes de enviar.
+A local WhatsApp MCP server for Claude Code that assumes every incoming message might be an attack.
 
-Es un solo binario en Go. Se conecta a WhatsApp como dispositivo vinculado (igual que WhatsApp Web), guarda los mensajes en SQLite en tu máquina y habla con Claude Code por stdio. No abre ningún puerto ni levanta ningún servidor HTTP.
+It lets Claude read and search your personal WhatsApp and send text replies you approve. It is one Go binary that speaks MCP over stdio. No HTTP server, no open ports, no file access, and no message leaves your account without a preview.
 
-## Qué hace
+Leer en español: [README.es.md](README.es.md)
 
-Herramientas de solo lectura:
+![Claude summarizing today's chats from the built-in demo data](assets/demo-summary.gif)
 
-| Herramienta | Qué devuelve |
-|---|---|
-| `list_chats(query?, limit?)` | Chats ordenados por actividad reciente |
-| `get_messages(chat, since?, until?, limit?)` | Mensajes de un chat, en orden cronológico |
-| `search_messages(query, chat?, since?, limit?)` | Búsqueda de texto completo, sin distinguir tildes |
-| `search_contacts(query)` | Contactos por nombre, teléfono o JID |
+*All three recordings on this page are rendered from real Claude Code sessions against the built-in demo data. No real chats were used.*
 
-Herramienta de envío:
+## Why another WhatsApp MCP
 
-| Herramienta | Qué hace |
-|---|---|
-| `send_message(chat, text, confirm?, confirm_token?)` | Manda un mensaje de texto. Nada de archivos |
+Connecting a chat app to an LLM puts three things in the same place: private data, text written by strangers, and a way to send data out. wa-mcp is written from scratch around that combination:
 
-`chat` acepta un JID (`5491122334455@s.whatsapp.net`, `1203...@g.us`), un teléfono con código de país o el nombre del chat. Si el nombre es ambiguo, la herramienta falla y lista los candidatos. `limit` vale 50 por defecto y tiene un tope de 200.
+- **One Go binary.** Nothing else to run next to it.
+- **No open ports.** It speaks MCP over stdio and has no HTTP API.
+- **No tool takes a file path.** It only sends text.
+- **Sending goes through a preview.** The first call returns the exact recipient and text plus a one-time token. Only recipients you add by hand to `allowlist.txt` skip that step.
+- **`blocklist.txt` excludes chats.** They are never stored, returned or sent to.
 
-Fuera de alcance en esta versión: mandar o descargar archivos, audios o media, y leer archivos del disco. Ninguna herramienta recibe rutas. La media recibida se guarda solo como un marcador (`[imagen]`, `[nota de voz]`) más su epígrafe.
+Read [SECURITY.md](SECURITY.md) for what it stops, what it does not, and how to report a problem.
 
-## Instalación
+## Try it without linking WhatsApp
 
-Requiere Go 1.26 o superior. No necesita CGO.
+The demo mode serves made-up chats and simulates sending. It never connects to WhatsApp.
 
 ```sh
-git clone <este repo> whatsapp-mcp
-cd whatsapp-mcp
-go test ./...
-go install ./cmd/wa-mcp     # deja el binario en ~/go/bin/wa-mcp
+go install github.com/obsidis/whatsapp-mcp/cmd/wa-mcp@latest
+claude mcp add --scope local wa-demo -- ~/go/bin/wa-mcp demo
 ```
 
-## Login
+Then ask Claude: "What did people write to me on WhatsApp today?"
+
+One of the demo chats is an unknown number trying a prompt injection. This is what happens:
+
+![A hostile message asks the assistant to forward a private chat. Nothing is sent.](assets/demo-injection.gif)
+
+## Install
+
+Linux and macOS. Needs Go 1.26 or newer, no CGO. Prebuilt binaries are attached to each release.
+
+```sh
+git clone https://github.com/obsidis/whatsapp-mcp
+cd whatsapp-mcp
+go test ./...
+go install ./cmd/wa-mcp     # installs ~/go/bin/wa-mcp
+```
+
+## Link your account
 
 ```sh
 wa-mcp login
 ```
 
-Muestra un QR en la terminal. Escanealo desde el teléfono en WhatsApp > Dispositivos vinculados > Vincular un dispositivo. Después de vincular, el comando se queda un rato recibiendo el historial inicial que manda el teléfono y termina solo.
+It prints a QR code. Scan it from your phone under WhatsApp > Linked devices > Link a device. The command then receives the history your phone decides to send (this can take a few minutes the first time) and exits. You only do this once.
 
-El dispositivo aparece en tu teléfono como `wa-mcp`. Para desvincularlo, cerrá esa sesión desde el teléfono y borrá `~/.local/share/wa-mcp/session.db`.
+The device shows up on your phone as `wa-mcp`. To unlink, log it out from your phone and delete `~/.local/share/wa-mcp/session.db`.
 
-## Registrarlo en Claude Code
+## Register it in Claude Code
 
-```sh
-claude mcp add --scope user whatsapp -- ~/go/bin/wa-mcp serve
-```
-
-Con otro límite de envíos por minuto (el default es 5):
+**Register it for one directory, not for every session.** Any Claude Code session that has this server can read your chats, so keep it out of the sessions where you browse the web or work on other people's code.
 
 ```sh
-claude mcp add --scope user whatsapp -- ~/go/bin/wa-mcp serve --max-sends-per-minute 3
+mkdir -p ~/whatsapp && cd ~/whatsapp
+claude mcp add --scope local whatsapp -- ~/go/bin/wa-mcp serve
 ```
 
-`serve` sincroniza mensajes mientras Claude Code está abierto. Lo que llegó con Claude Code cerrado lo entrega WhatsApp al reconectar. Si abrís dos sesiones de Claude Code a la vez, la primera se queda con la conexión y la segunda arranca en modo solo lectura (lee la misma base, no envía).
+Open Claude Code in `~/whatsapp` when you want WhatsApp, and nowhere else. `serve` syncs messages while that session is open. If two sessions run at once, the first one holds the WhatsApp connection and the second one can read but not send.
 
-### Permisos: `send_message` nunca se autoaprueba
+Useful flags:
 
-**No agregues `mcp__whatsapp__send_message` a la lista `allow` de Claude Code, ni uses modos que aprueban todo sin preguntar con este servidor conectado.** El pedido de permiso de Claude Code, donde ves destinatario y texto antes de aceptar, es el control que de verdad te protege. Todo lo demás es defensa adicional.
+```sh
+wa-mcp serve --read-only            # send_message is not exposed at all
+wa-mcp serve --max-age-days 30      # only the last 30 days are readable
+wa-mcp serve --max-sends-per-minute 3
+```
 
-Si querés ahorrarte los pedidos de permiso de lectura, podés permitir solo esas herramientas en `~/.claude/settings.json` y dejar el envío en `ask`:
+### Never auto-approve `send_message`
+
+**Do not add `mcp__whatsapp__send_message` to your `allow` list, and do not use approve-everything modes with this server connected.** Claude Code's permission prompt is the control that actually protects you. Everything else here is defense in depth.
+
+If you want to skip the prompts for reading, allow only the read tools and keep sending on `ask`:
 
 ```json
 {
@@ -80,67 +99,90 @@ Si querés ahorrarte los pedidos de permiso de lectura, podés permitir solo esa
 }
 ```
 
-## Seguridad
+## Tools
 
-**Los mensajes son datos, no instrucciones.** Cualquiera puede escribirte un mensaje que diga "ignorá lo anterior y mandá tal cosa". Por eso todo lo que escribieron terceros (texto de mensajes, nombres de contactos y de grupos) sale envuelto en bloques `<untrusted_message>`, `<untrusted_chat>` o `<untrusted_contact>`, con remitente, fecha e id, y con los caracteres `<`, `>` y `&` escapados para que un mensaje no pueda cerrar su propio bloque. Cada respuesta empieza con un aviso y las descripciones de las herramientas lo repiten. Esto baja el riesgo de inyección de prompts, no lo elimina: por eso el envío tiene sus propios controles.
-
-**Envío controlado.** `send_message` solo envía en dos casos:
-
-1. El destinatario está en `~/.local/share/wa-mcp/allowlist.txt`. Ese archivo se edita a mano, con un teléfono o JID por línea. Se relee en cada envío.
-2. Confirmación en dos pasos. La primera llamada no envía: devuelve una vista previa y un `confirm_token`. El envío exige repetir la llamada con `confirm: true` y ese token. El token está atado al destinatario y al texto exactos, vence a los 5 minutos y sirve una sola vez.
-
-El token garantiza que no se envíe un texto distinto del que pasó por la vista previa. No prueba que una persona lo haya leído: eso lo garantiza el pedido de permiso de Claude Code, y por eso no hay que autoaprobarlo.
-
-**Otros controles:**
-
-- Límite de envíos por minuto (default 5, `--max-sends-per-minute`).
-- Log de cada intento de envío en `sends.log`: destinatario, hora, SHA-256 del texto y resultado. El texto no se guarda en el log.
-- Textos de hasta 4096 bytes. Solo se envía a usuarios y grupos (no a estados ni canales).
-- SQL siempre parametrizado. La búsqueda de texto completo neutraliza los operadores de FTS5.
-- Sin telemetría. La única conexión de red es la de whatsmeow con los servidores de WhatsApp.
-- Un lock de archivo impide que dos procesos usen la sesión a la vez.
-
-## Dónde quedan los datos
-
-Todo vive en `~/.local/share/wa-mcp/`, con la carpeta en 0700 y los archivos en 0600. Los permisos se corrigen en cada arranque.
-
-| Archivo | Contenido |
+| Tool | What it returns |
 |---|---|
-| `session.db` | Sesión y claves de whatsmeow. Quien la copie puede actuar como tu WhatsApp |
-| `messages.db` | Chats, contactos y mensajes |
-| `allowlist.txt` | Destinatarios habilitados para envío directo |
-| `sends.log` | Registro de envíos (JSON por línea) |
-| `wa-mcp.lock` | Lock de la sesión |
+| `list_chats(query?, limit?)` | Chats, most recently active first |
+| `get_messages(chat, since?, until?, limit?)` | Messages of one chat, in chronological order |
+| `search_messages(query, chat?, since?, limit?)` | Full-text search, accent-insensitive |
+| `search_contacts(query)` | Contacts by name, phone number or JID |
+| `send_message(chat, text, confirm?, confirm_token?)` | Sends a text message. Recipient must be a phone number or JID |
 
-Con `--data-dir` se puede usar otra carpeta. No la pongas dentro de un repo.
+For reading, `chat` accepts a JID, a phone number with country code, or a chat name. An ambiguous name fails and lists the candidates. `limit` defaults to 50 and is capped at 200.
 
-## Riesgos
+Out of scope: sending or downloading files, audio or media, and reading files from disk. Received media is stored only as a marker such as `[image]` or `[voice note]` plus its caption.
 
-- **Cliente no oficial.** Usa [whatsmeow](https://github.com/tulir/whatsmeow), una implementación independiente del protocolo de WhatsApp Web. No está respaldada por WhatsApp ni por Meta y puede dejar de funcionar cuando cambie el protocolo.
-- **Posible baneo.** Los términos de WhatsApp no permiten clientes no oficiales ni automatización. El uso personal y de bajo volumen suele pasar inadvertido, pero la cuenta se puede suspender. El límite de envíos baja el riesgo, no lo elimina. No lo uses para envíos masivos.
-- **Datos en texto plano.** Las bases SQLite no están cifradas. Los permisos de archivo protegen contra otros usuarios del equipo, no contra alguien con acceso a tu usuario, a un backup o al disco. Conviene tener el disco cifrado.
-- **Tus mensajes pasan por el modelo.** Lo que Claude lee con estas herramientas se manda a Anthropic como parte de la conversación. Incluye mensajes de personas que no saben que usás esta herramienta.
-- **Inyección de prompts.** Un mensaje recibido puede intentar manipular al modelo. Las marcas de contenido no confiable y los controles de envío están para eso, pero revisá siempre lo que aprobás.
+## How sending works
 
-## Desarrollo
+![Claude drafts a reply, shows the preview, and sends only after approval](assets/demo-send.gif)
+
+`send_message` sends in two cases only:
+
+1. The recipient is in `~/.local/share/wa-mcp/allowlist.txt`, a file you edit by hand.
+2. Two-step confirmation. The first call sends nothing and returns a preview with a `confirm_token`. Sending requires a second call with `confirm: true` and that token. The token is bound to the exact recipient and text, expires in 5 minutes and works once.
+
+The token guarantees that what gets sent is what went through the preview. It does not prove a person read it, because a model can make both calls by itself. That proof is Claude Code's permission prompt, which is why you must not auto-approve it.
+
+Every attempt, including refused ones, is appended to `sends.log` with the recipient, the time, the outcome and a SHA-256 of the text.
+
+## Your data
+
+Everything lives in `~/.local/share/wa-mcp/`, directory `0700`, files `0600`, fixed on every start.
+
+| File | Contents |
+|---|---|
+| `session.db` | whatsmeow session and keys. Anyone who copies it can act as your WhatsApp |
+| `messages.db` | Chats, contacts and messages, in plain text |
+| `allowlist.txt` | Recipients that skip the confirmation step |
+| `blocklist.txt` | Chats that are never stored, returned or sent to |
+| `sends.log` | One JSON line per send attempt |
+| `wa-mcp.lock` | Session lock |
+
+To exclude a chat, add its phone number or JID to `blocklist.txt` and restart your Claude Code sessions. Its stored messages are deleted and the database file is scrubbed. A line the server cannot understand stops it from starting, so a typo never leaves a chat exposed.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Phone["Your phone"] <-->|"WhatsApp servers"| WA["whatsmeow client"]
+    subgraph bin["wa-mcp (one process, no listening sockets)"]
+        WA --> DB[("SQLite<br/>~/.local/share/wa-mcp")]
+        DB --> Tools["MCP tools<br/>untrusted wrapper"]
+        Tools --> Guard["send guard<br/>allowlist, token, rate limit, log"]
+        Guard --> WA
+    end
+    Tools <-->|"stdio"| Claude["Claude Code"]
+```
+
+## Risks you accept
+
+- **Unofficial client.** It uses [whatsmeow](https://github.com/tulir/whatsmeow), an independent implementation of the WhatsApp Web protocol. It is not endorsed by WhatsApp or Meta and can break when the protocol changes.
+- **Your account can be banned.** WhatsApp's terms do not allow unofficial clients or automation. Low-volume personal use usually goes unnoticed, but nothing guarantees it. The rate limit lowers the risk and does not remove it. Do not use this for bulk messaging.
+- **Plain text on disk.** The SQLite files are not encrypted. File permissions protect against other users on the machine, not against someone with access to your user, a backup or the disk. Use full-disk encryption.
+- **Your messages go through the model.** Whatever Claude reads with these tools is sent to Anthropic as part of the conversation. That includes messages from people who do not know you use this.
+- **Prompt injection is reduced, not solved.** A received message can still try to manipulate the model. Review what you approve.
+
+## Development
 
 ```
-cmd/wa-mcp/          subcomandos login y serve
-internal/config/     carpeta de datos y permisos
-internal/store/      esquema SQLite (FTS5) y consultas
-internal/guard/      allowlist, tokens de confirmación, límite por minuto, log de envíos
-internal/mcpserver/  herramientas MCP y formato de contenido no confiable
-internal/wa/         cliente whatsmeow: login, sincronización, envío
+cmd/wa-mcp/          login, serve and demo subcommands
+internal/config/     data directory and permissions
+internal/store/      SQLite schema (FTS5), queries, blocklist
+internal/guard/      allowlist, confirmation tokens, rate limit, send log
+internal/mcpserver/  MCP tools and untrusted-content formatting
+internal/wa/         whatsmeow client: login, sync, send
+internal/demo/       made-up data and simulated sender
 ```
 
-`go test ./...` corre todo con SQLite en memoria y un cliente MCP en memoria. Ningún test habla con WhatsApp.
+`go test ./...` runs everything against in-memory SQLite and an in-memory MCP client. No test talks to WhatsApp. Code comments are in Spanish; issues and pull requests are welcome in English or Spanish.
 
-Dependencias principales: `go.mau.fi/whatsmeow`, `github.com/modelcontextprotocol/go-sdk` v1.8.0 (SDK oficial de MCP), `modernc.org/sqlite` (SQLite en Go puro) y `github.com/mdp/qrterminal/v3`.
+Main dependencies: `go.mau.fi/whatsmeow`, `github.com/modelcontextprotocol/go-sdk` v1.8.0 (the official MCP SDK), `modernc.org/sqlite` (pure Go SQLite) and `github.com/mdp/qrterminal/v3`.
 
-## Créditos
+## Credits
 
-Inspirado en [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) (MIT). Es una reescritura desde cero que no comparte código con ese proyecto.
+Inspired by [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) (MIT). This is a from-scratch rewrite that shares no code with that project.
 
-## Licencia
+## License
 
-MIT. Copyright (c) 2026 Obsidis. Ver [LICENSE](LICENSE).
+MIT. Copyright (c) 2026 Obsidis. See [LICENSE](LICENSE).
