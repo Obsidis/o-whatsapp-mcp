@@ -209,6 +209,11 @@ func (c *Client) handle(raw any) {
 		c.onHistory(ctx, evt)
 	case *events.Connected:
 		go c.syncDirectory()
+	case *events.AppStateSyncComplete:
+		// La agenda llega por app state, después de conectar: recién acá
+		// están los nombres de los contactos.
+		c.lastSync.Store(time.Now().UnixNano())
+		go c.syncDirectory()
 	case *events.PushName:
 		c.saveContact(ctx, evt.JID, store.Contact{PushName: evt.NewPushName})
 	case *events.Contact:
