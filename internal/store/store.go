@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -59,6 +60,9 @@ type Message struct {
 
 type Store struct {
 	db *sql.DB
+
+	mu      sync.RWMutex
+	blocked map[string]bool
 }
 
 // DSN arma el DSN de SQLite para un archivo en disco.
@@ -84,7 +88,26 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migración: %w", err)
 	}
-	return &Store{db: db}, nil
+	s := &Store{db: db, blocked: map[string]bool{}}
+	rows, err := db.QueryContext(ctx, `SELECT jid FROM blocked`)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var jid string
+		if err := rows.Scan(&jid); err != nil {
+			db.Close()
+			return nil, err
+		}
+		s.blocked[jid] = true
+	}
+	if err := rows.Err(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -111,6 +134,9 @@ CREATE TABLE IF NOT EXISTS messages (
   text        TEXT NOT NULL DEFAULT '',
   kind        TEXT NOT NULL,
   PRIMARY KEY (chat_jid, id)
+);
+CREATE TABLE IF NOT EXISTS blocked (
+  jid  TEXT PRIMARY KEY
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_jid, ts);
 CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(ts);
@@ -148,6 +174,51 @@ func fromUnix(n int64) time.Time {
 	return time.Unix(n, 0)
 }
 
+// SetBlocklist reemplaza la lista de chats excluidos y borra de la base
+// todo lo ya guardado de esos chats. A partir de acá esos chats no se
+// guardan ni se devuelven.
+func (s *Store) SetBlocklist(ctx context.Context, jids []string) error {
+	set := map[string]bool{}
+	for _, j := range jids {
+		if j != "" {
+			set[j] = true
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM blocked`); err != nil {
+		return err
+	}
+	for j := range set {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO blocked (jid) VALUES (?)`, j); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE chat_jid IN (SELECT jid FROM blocked)`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chats WHERE jid IN (SELECT jid FROM blocked)`); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.blocked = set
+	s.mu.Unlock()
+	return nil
+}
+
+// Blocked informa si un chat está excluido.
+func (s *Store) Blocked(jid string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.blocked[jid]
+}
+
 func upsertChat(ctx context.Context, e execer, c Chat) error {
 	_, err := e.ExecContext(ctx, `
 INSERT INTO chats (jid, name, is_group, last_msg_at) VALUES (?, ?, ?, ?)
@@ -162,6 +233,9 @@ ON CONFLICT(jid) DO UPDATE SET
 // UpsertChat crea o actualiza un chat. Un nombre vacío no pisa el existente
 // y last_msg_at solo avanza.
 func (s *Store) UpsertChat(ctx context.Context, c Chat) error {
+	if s.Blocked(c.JID) {
+		return nil
+	}
 	return upsertChat(ctx, s.db, c)
 }
 
@@ -179,7 +253,15 @@ ON CONFLICT(jid) DO UPDATE SET
 
 // UpsertMessages guarda mensajes en una transacción. Crea el chat si falta
 // y avanza su last_msg_at. Si el mensaje ya existe, actualiza el texto.
+// Los mensajes de chats excluidos se descartan en silencio.
 func (s *Store) UpsertMessages(ctx context.Context, msgs []Message) error {
+	kept := make([]Message, 0, len(msgs))
+	for _, m := range msgs {
+		if !s.Blocked(m.ChatJID) {
+			kept = append(kept, m)
+		}
+	}
+	msgs = kept
 	if len(msgs) == 0 {
 		return nil
 	}
@@ -231,11 +313,12 @@ func likePattern(q string) string {
 // ListChats lista chats por actividad reciente. query filtra por nombre o JID.
 func (s *Store) ListChats(ctx context.Context, query string, limit int) ([]Chat, error) {
 	q := `SELECT c.jid, ` + chatNameExpr + `, c.is_group, c.last_msg_at
-FROM chats c LEFT JOIN contacts ct ON ct.jid = c.jid`
+FROM chats c LEFT JOIN contacts ct ON ct.jid = c.jid
+WHERE c.jid NOT IN (SELECT jid FROM blocked)`
 	var args []any
 	if query = strings.TrimSpace(query); query != "" {
 		p := likePattern(query)
-		q += ` WHERE (` + chatNameExpr + ` LIKE ? ESCAPE '\' OR c.jid LIKE ? ESCAPE '\')`
+		q += ` AND (` + chatNameExpr + ` LIKE ? ESCAPE '\' OR c.jid LIKE ? ESCAPE '\')`
 		args = append(args, p, p)
 	}
 	q += ` ORDER BY c.last_msg_at DESC, c.jid LIMIT ?`
@@ -263,7 +346,8 @@ func (s *Store) GetChat(ctx context.Context, jid string) (Chat, bool, error) {
 	var c Chat
 	var last int64
 	err := s.db.QueryRowContext(ctx, `SELECT c.jid, `+chatNameExpr+`, c.is_group, c.last_msg_at
-FROM chats c LEFT JOIN contacts ct ON ct.jid = c.jid WHERE c.jid = ?`, jid).
+FROM chats c LEFT JOIN contacts ct ON ct.jid = c.jid
+WHERE c.jid = ? AND c.jid NOT IN (SELECT jid FROM blocked)`, jid).
 		Scan(&c.JID, &c.Name, &c.IsGroup, &last)
 	if err == sql.ErrNoRows {
 		return Chat{}, false, nil
@@ -306,7 +390,7 @@ func reverse(ms []Message) {
 // GetMessages devuelve los últimos `limit` mensajes del chat dentro del
 // rango [since, until], en orden cronológico. Los tiempos cero no filtran.
 func (s *Store) GetMessages(ctx context.Context, chatJID string, since, until time.Time, limit int) ([]Message, error) {
-	q := messageSelect + ` WHERE m.chat_jid = ?`
+	q := messageSelect + ` WHERE m.chat_jid = ? AND m.chat_jid NOT IN (SELECT jid FROM blocked)`
 	args := []any{chatJID}
 	if !since.IsZero() {
 		q += ` AND m.ts >= ?`
@@ -349,7 +433,8 @@ func (s *Store) SearchMessages(ctx context.Context, query, chatJID string, since
 	if fq == "" {
 		return nil, fmt.Errorf("la búsqueda está vacía")
 	}
-	q := messageSelect + ` WHERE m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)`
+	q := messageSelect + ` WHERE m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)
+  AND m.chat_jid NOT IN (SELECT jid FROM blocked)`
 	args := []any{fq}
 	if chatJID != "" {
 		q += ` AND m.chat_jid = ?`
@@ -377,8 +462,9 @@ func (s *Store) SearchContacts(ctx context.Context, query string, limit int) ([]
 	p := likePattern(query)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT jid, push_name, full_name, phone FROM contacts
-WHERE full_name LIKE ? ESCAPE '\' OR push_name LIKE ? ESCAPE '\'
-   OR phone LIKE ? ESCAPE '\' OR jid LIKE ? ESCAPE '\'
+WHERE jid NOT IN (SELECT jid FROM blocked)
+  AND (full_name LIKE ? ESCAPE '\' OR push_name LIKE ? ESCAPE '\'
+   OR phone LIKE ? ESCAPE '\' OR jid LIKE ? ESCAPE '\')
 ORDER BY CASE WHEN full_name <> '' THEN full_name ELSE push_name END COLLATE NOCASE, jid
 LIMIT ?`, p, p, p, p, ClampLimit(limit))
 	if err != nil {
@@ -400,7 +486,8 @@ LIMIT ?`, p, p, p, p, ClampLimit(limit))
 func (s *Store) GetContact(ctx context.Context, jid string) (Contact, bool, error) {
 	var c Contact
 	err := s.db.QueryRowContext(ctx,
-		`SELECT jid, push_name, full_name, phone FROM contacts WHERE jid = ?`, jid).
+		`SELECT jid, push_name, full_name, phone FROM contacts
+WHERE jid = ? AND jid NOT IN (SELECT jid FROM blocked)`, jid).
 		Scan(&c.JID, &c.PushName, &c.FullName, &c.Phone)
 	if err == sql.ErrNoRows {
 		return Contact{}, false, nil

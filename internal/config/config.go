@@ -20,6 +20,7 @@ type Paths struct {
 	SessionDB  string
 	MessagesDB string
 	Allowlist  string
+	Blocklist  string
 	SendLog    string
 	Lock       string
 }
@@ -59,6 +60,7 @@ func Prepare(dir string) (Paths, error) {
 		SessionDB:  filepath.Join(abs, "session.db"),
 		MessagesDB: filepath.Join(abs, "messages.db"),
 		Allowlist:  filepath.Join(abs, "allowlist.txt"),
+		Blocklist:  filepath.Join(abs, "blocklist.txt"),
 		SendLog:    filepath.Join(abs, "sends.log"),
 		Lock:       filepath.Join(abs, "wa-mcp.lock"),
 	}
@@ -68,6 +70,9 @@ func Prepare(dir string) (Paths, error) {
 		}
 	}
 	if err := EnsurePrivateFile(p.Allowlist, []byte(allowlistHeader)); err != nil {
+		return Paths{}, err
+	}
+	if err := EnsurePrivateFile(p.Blocklist, []byte(blocklistHeader)); err != nil {
 		return Paths{}, err
 	}
 	// Archivos auxiliares de SQLite que puedan haber quedado de antes.
@@ -108,4 +113,12 @@ const allowlistHeader = `# Destinatarios a los que send_message puede enviar sin
 # Un destinatario por línea: teléfono con código de país (5491122334455)
 # o JID completo (5491122334455@s.whatsapp.net, 1203630xxxx@g.us).
 # Las líneas que empiezan con # se ignoran. Este archivo se edita a mano.
+`
+
+const blocklistHeader = `# Chats excluidos: nunca se guardan, nunca se devuelven y no se les envía.
+# Un chat por línea: teléfono con código de país (5491122334455) o JID
+# completo (5491122334455@s.whatsapp.net, 1203630xxxx@g.us).
+# Se lee al arrancar. Al agregar un chat acá, sus mensajes ya guardados
+# se BORRAN de la base local en el próximo arranque.
+# Excluye el chat, no a la persona: sus mensajes en grupos siguen visibles.
 `

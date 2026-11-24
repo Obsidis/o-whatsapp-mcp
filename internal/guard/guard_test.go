@@ -232,3 +232,17 @@ func TestLogSend(t *testing.T) {
 		t.Errorf("permisos del log: %o", st.Mode().Perm())
 	}
 }
+
+func TestReadList(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "l.txt")
+	os.WriteFile(p, []byte("# x\n5491111111111 # juan\nbasura\n\n120363000000000001@g.us\n"), 0o600)
+	got, err := ReadList(p)
+	if err != nil || len(got) != 2 || got[0] != juan || got[1] != "120363000000000001@g.us" {
+		t.Fatalf("%v %v", got, err)
+	}
+	got, err = ReadList(filepath.Join(dir, "no-existe"))
+	if err != nil || len(got) != 0 {
+		t.Fatalf("archivo inexistente: %v %v", got, err)
+	}
+}

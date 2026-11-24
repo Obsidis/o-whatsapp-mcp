@@ -146,29 +146,46 @@ func New(allowlistPath, logPath string, maxPerMinute int) *Guard {
 // SetClock reemplaza el reloj (para tests).
 func (g *Guard) SetClock(now func() time.Time) { g.now = now }
 
-// Allowed informa si el JID está en la allowlist. El archivo se relee en
-// cada consulta porque se edita a mano. Si no se puede leer, nadie está
-// permitido.
-func (g *Guard) Allowed(jid string) (bool, error) {
-	f, err := os.Open(g.allowlistPath)
+// ReadList lee un archivo de destinatarios editado a mano: un teléfono o
+// JID por línea, con comentarios después de #. Las líneas inválidas se
+// ignoran. Si el archivo no existe devuelve una lista vacía.
+func ReadList(path string) ([]string, error) {
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("no pude leer la allowlist: %w", err)
+		return nil, err
 	}
 	defer f.Close()
+	var out []string
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := sc.Text()
 		if i := strings.IndexByte(line, '#'); i >= 0 {
 			line = line[:i]
 		}
-		if n, ok := NormalizeRecipient(line); ok && n == jid {
+		if n, ok := NormalizeRecipient(line); ok {
+			out = append(out, n)
+		}
+	}
+	return out, sc.Err()
+}
+
+// Allowed informa si el JID está en la allowlist. El archivo se relee en
+// cada consulta porque se edita a mano. Si no se puede leer, nadie está
+// permitido.
+func (g *Guard) Allowed(jid string) (bool, error) {
+	list, err := ReadList(g.allowlistPath)
+	if err != nil {
+		return false, fmt.Errorf("no pude leer la allowlist: %w", err)
+	}
+	for _, n := range list {
+		if n == jid {
 			return true, nil
 		}
 	}
-	return false, sc.Err()
+	return false, nil
 }
 
 // ValidateText rechaza textos vacíos o demasiado largos.

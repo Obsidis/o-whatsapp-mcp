@@ -49,6 +49,8 @@ type opts struct {
 	allowlist string
 	maxPerMin int
 	noSender  bool
+	blocked   []string
+	server    Options
 }
 
 func setup(t *testing.T, o opts) *env {
@@ -88,7 +90,8 @@ func setup(t *testing.T, o opts) *env {
 	if o.noSender {
 		sender = nil
 	}
-	srv := New(st, g, sender)
+	must(st.SetBlocklist(ctx, o.blocked))
+	srv := New(st, g, sender, o.server)
 	ct, stt := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(ctx, stt, nil)
 	must(err)
@@ -394,4 +397,92 @@ func TestSendWithoutConnection(t *testing.T) {
 	}
 	// La lectura sigue funcionando.
 	e.ok("get_messages", map[string]any{"chat": juan})
+}
+
+func TestReadOnlyHasNoSendTool(t *testing.T) {
+	e := setup(t, opts{allowlist: "5491111111111\n", server: Options{ReadOnly: true}})
+	res, err := e.cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Tools) != 4 {
+		t.Fatalf("esperaba 4 herramientas de lectura, hay %d", len(res.Tools))
+	}
+	for _, tool := range res.Tools {
+		if tool.Name == "send_message" {
+			t.Fatal("send_message no debería existir en modo solo lectura")
+		}
+	}
+	if _, err := e.cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "send_message", Arguments: map[string]any{"chat": juan, "text": "hola"}}); err == nil {
+		t.Fatal("llamar a send_message en modo solo lectura debería ser un error de protocolo")
+	}
+	if len(e.sender.sent) != 0 {
+		t.Fatal("no debería haberse enviado nada")
+	}
+	e.ok("get_messages", map[string]any{"chat": juan})
+}
+
+func TestBlockedChatIsInvisibleAndUnsendable(t *testing.T) {
+	e := setup(t, opts{allowlist: "5491111111111\n", blocked: []string{juan}})
+	for _, ref := range []string{juan, "5491111111111"} {
+		out := e.fail("get_messages", map[string]any{"chat": ref})
+		if !strings.Contains(out, "excluidos") {
+			t.Errorf("chat=%q: %s", ref, out)
+		}
+	}
+	// Por nombre directamente no existe.
+	e.fail("get_messages", map[string]any{"chat": "Juan Pérez"})
+	if out := e.ok("list_chats", nil); strings.Contains(out, juan) {
+		t.Errorf("list_chats muestra un chat excluido:\n%s", out)
+	}
+	if out := e.ok("search_messages", map[string]any{"query": "almorzamos"}); !strings.Contains(out, "0 mensaje(s)") {
+		t.Errorf("search_messages devolvió un chat excluido:\n%s", out)
+	}
+	if out := e.ok("search_contacts", map[string]any{"query": "Juan"}); !strings.Contains(out, "0 contacto(s)") {
+		t.Errorf("search_contacts devolvió un contacto excluido:\n%s", out)
+	}
+	// Ni estando en la allowlist se le puede enviar.
+	e.fail("send_message", map[string]any{"chat": juan, "text": "hola"})
+	e.fail("send_message", map[string]any{"chat": "Juan Pérez", "text": "hola"})
+	if len(e.sender.sent) != 0 {
+		t.Fatalf("se envió a un chat excluido: %+v", e.sender.sent)
+	}
+}
+
+func TestMaxAgeWindow(t *testing.T) {
+	// Los mensajes de prueba son del 24/11/2026 a las 10:00-10:02.
+	at := func(day, hour, min int) func() time.Time {
+		return func() time.Time { return time.Date(2026, 11, day, hour, min, 0, 0, time.Local) }
+	}
+	// A las 10:30 del mismo día, con ventana de 1 hora: se ve todo.
+	e := setup(t, opts{server: Options{MaxAge: time.Hour, Now: at(24, 10, 30)}})
+	if out := e.ok("get_messages", map[string]any{"chat": juan}); !strings.Contains(out, "2 mensaje(s)") {
+		t.Errorf("dentro de la ventana: %s", out)
+	}
+	// Dos días después, con ventana de 1 día: no se ve nada, ni pidiendo
+	// un since anterior.
+	e = setup(t, opts{server: Options{MaxAge: 24 * time.Hour, Now: at(26, 10, 0)}})
+	for _, args := range []map[string]any{
+		{"chat": juan},
+		{"chat": juan, "since": "2020-01-01"},
+		{"chat": juan, "since": "2026-11-24", "until": "2026-11-24"},
+	} {
+		if out := e.ok("get_messages", args); !strings.Contains(out, "0 mensaje(s)") {
+			t.Errorf("fuera de la ventana %v: %s", args, out)
+		}
+	}
+	for _, args := range []map[string]any{{"query": "almorzamos"}, {"query": "almorzamos", "since": "2020-01-01"}} {
+		if out := e.ok("search_messages", args); !strings.Contains(out, "0 mensaje(s)") {
+			t.Errorf("búsqueda fuera de la ventana %v: %s", args, out)
+		}
+	}
+	// La ventana corta por la mitad: a las 10:01:30 con 1 minuto solo queda m2 (10:01).
+	e = setup(t, opts{server: Options{MaxAge: time.Minute, Now: func() time.Time {
+		return time.Date(2026, 11, 24, 10, 1, 30, 0, time.Local)
+	}}})
+	out := e.ok("get_messages", map[string]any{"chat": juan})
+	if !strings.Contains(out, "1 mensaje(s)") || !strings.Contains(out, `id="m2"`) {
+		t.Errorf("corte de ventana: %s", out)
+	}
 }

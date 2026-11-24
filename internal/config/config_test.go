@@ -13,7 +13,7 @@ func TestPrepareCreatesPrivateTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPerm(t, p.Dir, 0o700)
-	for _, f := range []string{p.SessionDB, p.MessagesDB, p.Allowlist, p.SendLog, p.Lock} {
+	for _, f := range []string{p.SessionDB, p.MessagesDB, p.Allowlist, p.Blocklist, p.SendLog, p.Lock} {
 		assertPerm(t, f, 0o600)
 	}
 }

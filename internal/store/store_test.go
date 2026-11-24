@@ -290,3 +290,90 @@ func TestSearchContacts(t *testing.T) {
 		t.Error("búsqueda vacía debería fallar")
 	}
 }
+
+func TestBlocklist(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+
+	if err := s.SetBlocklist(ctx, []string{juan, "", juan}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Blocked(juan) || s.Blocked(familia) {
+		t.Fatal("Blocked no refleja la lista")
+	}
+
+	// Lo ya guardado se borra, incluido el índice de búsqueda.
+	if ms, _ := s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 0); len(ms) != 0 {
+		t.Errorf("GetMessages devolvió un chat excluido: %+v", ms)
+	}
+	if ms, _ := s.SearchMessages(ctx, "almorzamos", "", time.Time{}, 0); len(ms) != 0 {
+		t.Errorf("SearchMessages devolvió un chat excluido: %+v", ms)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE chat_jid = ?`, juan).Scan(&n); err != nil || n != 0 {
+		t.Errorf("quedaron %d mensajes en disco (%v)", n, err)
+	}
+	if chats, _ := s.ListChats(ctx, "", 0); len(chats) != 1 || chats[0].JID != familia {
+		t.Errorf("ListChats: %+v", chats)
+	}
+	if _, ok, _ := s.GetChat(ctx, juan); ok {
+		t.Error("GetChat devolvió un chat excluido")
+	}
+	if cs, _ := s.SearchContacts(ctx, "juan", 0); len(cs) != 0 {
+		t.Errorf("SearchContacts devolvió un contacto excluido: %+v", cs)
+	}
+	if _, ok, _ := s.GetContact(ctx, juan); ok {
+		t.Error("GetContact devolvió un contacto excluido")
+	}
+
+	// Lo nuevo no se guarda.
+	if err := s.UpsertMessages(ctx, []Message{
+		{ID: "n1", ChatJID: juan, SenderJID: juan, TS: t0, Text: "secreto", Kind: "text"},
+		{ID: "n2", ChatJID: familia, SenderJID: juan, TS: t0.Add(time.Hour), Text: "en el grupo sí", Kind: "text"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertChat(ctx, Chat{JID: juan, Name: "Juan"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE chat_jid = ?`, juan).Scan(&n); err != nil || n != 0 {
+		t.Errorf("se guardó un mensaje de un chat excluido (%d, %v)", n, err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM chats WHERE jid = ?`, juan).Scan(&n); err != nil || n != 0 {
+		t.Errorf("se recreó un chat excluido (%d, %v)", n, err)
+	}
+	// Excluye el chat, no a la persona: sus mensajes en grupos siguen.
+	if ms, _ := s.SearchMessages(ctx, "grupo", "", time.Time{}, 0); len(ms) != 1 {
+		t.Errorf("el mensaje en el grupo debería estar: %+v", ms)
+	}
+
+	// Vaciar la lista vuelve a permitir guardar (lo borrado no vuelve).
+	if err := s.SetBlocklist(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.Blocked(juan) {
+		t.Error("la lista debería estar vacía")
+	}
+}
+
+func TestBlocklistSurvivesReopen(t *testing.T) {
+	ctx := context.Background()
+	path := DSN(t.TempDir() + "/m.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetBlocklist(ctx, []string{juan}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if !s.Blocked(juan) {
+		t.Error("la lista de excluidos debería cargarse al abrir")
+	}
+}

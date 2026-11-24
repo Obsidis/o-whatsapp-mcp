@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -24,8 +25,10 @@ const usage = `wa-mcp ` + mcpserver.Version + `: servidor MCP local de WhatsApp
 Uso:
   wa-mcp login [--data-dir DIR]
       Muestra un QR y vincula este equipo como dispositivo de WhatsApp.
-  wa-mcp serve [--data-dir DIR] [--max-sends-per-minute N]
+  wa-mcp serve [--data-dir DIR] [--max-sends-per-minute N] [--read-only] [--max-age-days N]
       Sincroniza mensajes y atiende el protocolo MCP por stdio.
+      --read-only       no expone send_message
+      --max-age-days N  solo deja leer los últimos N días (0: sin límite)
 
 Los datos viven en ~/.local/share/wa-mcp (carpeta 0700, archivos 0600).
 `
@@ -57,6 +60,24 @@ func main() {
 func dataDirFlag(fs *flag.FlagSet) *string {
 	def, _ := config.DefaultDir()
 	return fs.String("data-dir", def, "carpeta de datos")
+}
+
+// openStore abre la base de mensajes y aplica la lista de chats excluidos.
+func openStore(ctx context.Context, paths config.Paths) (*store.Store, error) {
+	st, err := store.Open(ctx, store.DSN(paths.MessagesDB))
+	if err != nil {
+		return nil, err
+	}
+	blocked, err := guard.ReadList(paths.Blocklist)
+	if err != nil {
+		st.Close()
+		return nil, fmt.Errorf("no pude leer la lista de excluidos: %w", err)
+	}
+	if err := st.SetBlocklist(ctx, blocked); err != nil {
+		st.Close()
+		return nil, err
+	}
+	return st, nil
 }
 
 // tryLock toma el lock exclusivo de la sesión de WhatsApp. El archivo
@@ -97,7 +118,7 @@ func runLogin(args []string) error {
 	}
 	defer lock.Close()
 
-	st, err := store.Open(ctx, store.DSN(paths.MessagesDB))
+	st, err := openStore(ctx, paths)
 	if err != nil {
 		return err
 	}
@@ -121,9 +142,14 @@ func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	dir := dataDirFlag(fs)
 	maxSends := fs.Int("max-sends-per-minute", guard.DefaultMaxPerMinute, "límite de envíos por minuto")
+	readOnly := fs.Bool("read-only", false, "no exponer send_message")
+	maxAgeDays := fs.Int("max-age-days", 0, "solo leer los últimos N días (0: sin límite)")
 	fs.Parse(args)
 	if *maxSends < 1 {
 		return errors.New("--max-sends-per-minute debe ser al menos 1")
+	}
+	if *maxAgeDays < 0 {
+		return errors.New("--max-age-days no puede ser negativo")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -133,7 +159,7 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(ctx, store.DSN(paths.MessagesDB))
+	st, err := openStore(ctx, paths)
 	if err != nil {
 		return err
 	}
@@ -163,11 +189,16 @@ func runServe(args []string) error {
 				// seguimos sirviendo lo que hay en disco.
 				fmt.Fprintln(os.Stderr, "wa-mcp: no pude conectar con WhatsApp:", err)
 			}
-			sender = client
+			if !*readOnly {
+				sender = client
+			}
 		}
 	}
 
-	srv := mcpserver.New(st, g, sender)
+	srv := mcpserver.New(st, g, sender, mcpserver.Options{
+		ReadOnly: *readOnly,
+		MaxAge:   time.Duration(*maxAgeDays) * 24 * time.Hour,
+	})
 	if err := srv.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
