@@ -27,7 +27,7 @@ Fuera de alcance en esta versión: mandar o descargar archivos, audios o media, 
 
 ## Instalación
 
-Requiere Go 1.25 o superior. No necesita CGO.
+Requiere Go 1.26 o superior. No necesita CGO.
 
 ```sh
 git clone <este repo> whatsapp-mcp
