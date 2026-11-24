@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -29,7 +30,7 @@ type Paths struct {
 func DefaultDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("no pude resolver el home: %w", err)
+		return "", fmt.Errorf("cannot resolve the home directory: %w", err)
 	}
 	return filepath.Join(home, ".local", "share", "wa-mcp"), nil
 }
@@ -40,19 +41,23 @@ func DefaultDir() (string, error) {
 // (-wal, -shm) nazcan privados.
 func Prepare(dir string) (Paths, error) {
 	if dir == "" {
-		return Paths{}, errors.New("carpeta de datos vacía")
+		return Paths{}, errors.New("the data directory is empty")
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return Paths{}, err
 	}
+	// La ruta termina dentro de un URI de SQLite: estos caracteres lo romperían.
+	if strings.ContainsAny(abs, "?#%") {
+		return Paths{}, fmt.Errorf("the data directory path cannot contain ?, # or %%: %s", abs)
+	}
 	syscall.Umask(0o077)
 
 	if err := os.MkdirAll(abs, dirPerm); err != nil {
-		return Paths{}, fmt.Errorf("no pude crear %s: %w", abs, err)
+		return Paths{}, fmt.Errorf("cannot create %s: %w", abs, err)
 	}
 	if err := os.Chmod(abs, dirPerm); err != nil {
-		return Paths{}, fmt.Errorf("no pude fijar permisos de %s: %w", abs, err)
+		return Paths{}, fmt.Errorf("cannot set permissions on %s: %w", abs, err)
 	}
 
 	p := Paths{
@@ -101,24 +106,36 @@ func EnsurePrivateFile(path string, initial []byte) error {
 			return cerr
 		}
 	case !errors.Is(err, os.ErrExist):
-		return fmt.Errorf("no pude crear %s: %w", path, err)
+		return fmt.Errorf("cannot create %s: %w", path, err)
+	}
+	// Nunca seguir un enlace: chmod y la apertura posterior actuarían
+	// sobre un archivo fuera de la carpeta de datos.
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file (symlinks are not allowed in the data directory)", path)
 	}
 	if err := os.Chmod(path, filePerm); err != nil {
-		return fmt.Errorf("no pude fijar permisos de %s: %w", path, err)
+		return fmt.Errorf("cannot set permissions on %s: %w", path, err)
 	}
 	return nil
 }
 
-const allowlistHeader = `# Destinatarios a los que send_message puede enviar sin confirmación.
-# Un destinatario por línea: teléfono con código de país (5491122334455)
-# o JID completo (5491122334455@s.whatsapp.net, 1203630xxxx@g.us).
-# Las líneas que empiezan con # se ignoran. Este archivo se edita a mano.
+const allowlistHeader = `# Recipients that send_message may write to without the confirmation step.
+# One per line: phone number with country code (5491122334455) or full
+# JID (5491122334455@s.whatsapp.net, 1203630xxxx@g.us).
+# Text after # is a comment. Edit this file by hand.
 `
 
-const blocklistHeader = `# Chats excluidos: nunca se guardan, nunca se devuelven y no se les envía.
-# Un chat por línea: teléfono con código de país (5491122334455) o JID
-# completo (5491122334455@s.whatsapp.net, 1203630xxxx@g.us).
-# Se lee al arrancar. Al agregar un chat acá, sus mensajes ya guardados
-# se BORRAN de la base local en el próximo arranque.
-# Excluye el chat, no a la persona: sus mensajes en grupos siguen visibles.
+const blocklistHeader = `# Excluded chats: never stored, never returned, never sent to.
+# One per line: phone number with country code (5491122334455) or full
+# JID (5491122334455@s.whatsapp.net, 1203630xxxx@g.us).
+# Text after # is a comment. A line that cannot be understood stops the
+# server from starting, so a typo never leaves a chat exposed.
+# Read at startup: restart every Claude Code session after editing.
+# Adding a chat here DELETES its stored messages on the next start.
+# It excludes the chat, not the person: their messages in group chats
+# stay visible unless the group is listed too.
 `

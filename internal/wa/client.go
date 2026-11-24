@@ -25,9 +25,9 @@ import (
 )
 
 var (
-	ErrAlreadyLinked = errors.New("ya hay una sesión vinculada")
-	ErrNotLinked     = errors.New("no hay sesión de WhatsApp vinculada: corré `wa-mcp login`")
-	ErrNotConnected  = errors.New("sin conexión con WhatsApp en este momento")
+	ErrAlreadyLinked = errors.New("a WhatsApp session is already linked")
+	ErrNotLinked     = errors.New("no WhatsApp session is linked: run `wa-mcp login`")
+	ErrNotConnected  = errors.New("not connected to WhatsApp right now")
 )
 
 const (
@@ -35,7 +35,16 @@ const (
 	sendTimeout = 30 * time.Second
 )
 
+// lidLookup traduce entre las dos formas de un mismo usuario: número de
+// teléfono y LID (el identificador que usa WhatsApp cuando no expone el
+// número). Lo implementa el almacén de whatsmeow.
+type lidLookup interface {
+	GetPNForLID(ctx context.Context, lid types.JID) (types.JID, error)
+	GetLIDForPN(ctx context.Context, pn types.JID) (types.JID, error)
+}
+
 type Client struct {
+	lids      lidLookup // nil: sin equivalencias conocidas
 	cli       *whatsmeow.Client
 	container *sqlstore.Container
 	st        *store.Store
@@ -53,15 +62,16 @@ func Open(ctx context.Context, sessionDSN string, st *store.Store, logOut io.Wri
 	wastore.SetOSInfo("wa-mcp", [3]uint32{0, 1, 0})
 	container, err := sqlstore.New(ctx, "sqlite", sessionDSN, logger.Sub("db"))
 	if err != nil {
-		return nil, fmt.Errorf("no pude abrir la sesión: %w", err)
+		return nil, fmt.Errorf("cannot open the session database: %w", err)
 	}
 	device, err := container.GetFirstDevice(ctx)
 	if err != nil {
 		container.Close()
-		return nil, fmt.Errorf("no pude leer el dispositivo: %w", err)
+		return nil, fmt.Errorf("cannot read the device: %w", err)
 	}
 	c := &Client{container: container, st: st, log: logger}
 	c.cli = whatsmeow.NewClient(device, logger.Sub("client"))
+	c.lids = device.LIDs
 	c.cli.AddEventHandler(c.handle)
 	return c, nil
 }
@@ -100,24 +110,24 @@ func (c *Client) Login(ctx context.Context, out io.Writer) error {
 	for item := range qr {
 		switch item.Event {
 		case "code":
-			fmt.Fprintln(out, "\nEscaneá este código desde WhatsApp > Dispositivos vinculados > Vincular un dispositivo:")
+			fmt.Fprintln(out, "\nScan this code from WhatsApp > Linked devices > Link a device:")
 			qrterminal.GenerateHalfBlock(item.Code, qrterminal.L, out)
 		case "success":
 			paired = true
 		default:
 			if item.Error != nil {
-				return fmt.Errorf("la vinculación falló (%s): %w", item.Event, item.Error)
+				return fmt.Errorf("linking failed (%s): %w", item.Event, item.Error)
 			}
-			return fmt.Errorf("la vinculación falló: %s", item.Event)
+			return fmt.Errorf("linking failed: %s", item.Event)
 		}
 	}
 	if !paired {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return errors.New("la vinculación no se completó")
+		return errors.New("linking did not complete")
 	}
-	fmt.Fprintln(out, "\nVinculado. Sincronizando el historial inicial (Ctrl-C para cortar; el resto llega con `serve`)...")
+	fmt.Fprintln(out, "\nLinked. Syncing the initial history (Ctrl-C to stop; the rest arrives with `serve`)...")
 	c.lastSync.Store(time.Now().UnixNano())
 	const idle, maxWait = 25 * time.Second, 5 * time.Minute
 	deadline := time.Now().Add(maxWait)
@@ -126,11 +136,11 @@ func (c *Client) Login(ctx context.Context, out io.Writer) error {
 	for {
 		select {
 		case <-ctx.Done():
-			fmt.Fprintf(out, "Cortado. Mensajes guardados: %d\n", c.synced.Load())
+			fmt.Fprintf(out, "Stopped. Messages stored: %d\n", c.synced.Load())
 			return nil
 		case now := <-tick.C:
 			if now.Sub(time.Unix(0, c.lastSync.Load())) > idle || now.After(deadline) {
-				fmt.Fprintf(out, "Listo. Mensajes guardados: %d\n", c.synced.Load())
+				fmt.Fprintf(out, "Done. Messages stored: %d\n", c.synced.Load())
 				return nil
 			}
 		}
@@ -147,12 +157,15 @@ func (c *Client) SendText(ctx context.Context, jid, text string) (string, error)
 	}
 	to, err := types.ParseJID(jid)
 	if err != nil {
-		return "", fmt.Errorf("JID inválido: %w", err)
+		return "", fmt.Errorf("invalid JID: %w", err)
 	}
 	switch to.Server {
 	case types.DefaultUserServer, types.GroupServer, types.HiddenUserServer:
 	default:
-		return "", fmt.Errorf("tipo de destinatario no soportado: %s", to.Server)
+		return "", fmt.Errorf("unsupported recipient type: %s", to.Server)
+	}
+	if c.blocked(ctx, to) {
+		return "", errors.New("that chat is on the blocklist")
 	}
 	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
@@ -167,12 +180,15 @@ func (c *Client) SendText(ctx context.Context, jid, text string) (string, error)
 		ID: resp.ID, ChatJID: to.String(), SenderJID: c.ownJID(), FromMe: true,
 		TS: resp.Timestamp, Text: text, Kind: "text",
 	}}); err != nil {
-		c.log.Warnf("mensaje enviado pero no guardado localmente: %v", err)
+		c.log.Warnf("message sent but not stored locally: %v", err)
 	}
 	return resp.ID, nil
 }
 
 func (c *Client) ownJID() string {
+	if c.cli == nil {
+		return ""
+	}
 	if id := c.cli.Store.ID; id != nil {
 		return id.ToNonAD().String()
 	}
@@ -184,11 +200,61 @@ func (c *Client) ownJID() string {
 func (c *Client) canon(ctx context.Context, j types.JID) types.JID {
 	j = j.ToNonAD()
 	if j.Server == types.HiddenUserServer {
-		if pn, err := c.cli.Store.LIDs.GetPNForLID(ctx, j); err == nil && !pn.IsEmpty() {
-			return pn.ToNonAD()
+		if pn := c.alt(ctx, j); !pn.IsEmpty() {
+			return pn
 		}
 	}
 	return j
+}
+
+// alt devuelve la otra forma del mismo usuario (teléfono <-> LID), o un
+// JID vacío si WhatsApp todavía no nos dio esa equivalencia.
+func (c *Client) alt(ctx context.Context, j types.JID) types.JID {
+	if c.lids == nil {
+		return types.JID{}
+	}
+	j = j.ToNonAD()
+	var other types.JID
+	var err error
+	switch j.Server {
+	case types.HiddenUserServer:
+		other, err = c.lids.GetPNForLID(ctx, j)
+	case types.DefaultUserServer:
+		other, err = c.lids.GetLIDForPN(ctx, j)
+	}
+	if err != nil || other.IsEmpty() {
+		return types.JID{}
+	}
+	return other.ToNonAD()
+}
+
+// blocked informa si el chat está excluido bajo cualquiera de sus dos
+// formas (teléfono o LID).
+func (c *Client) blocked(ctx context.Context, j types.JID) bool {
+	j = j.ToNonAD()
+	if c.st.Blocked(j.String()) {
+		return true
+	}
+	if o := c.alt(ctx, j); !o.IsEmpty() {
+		return c.st.Blocked(o.String())
+	}
+	return false
+}
+
+// ExpandJIDs agrega a cada usuario su otra forma conocida (teléfono o
+// LID), para que la lista de excluidos cubra las dos.
+func (c *Client) ExpandJIDs(ctx context.Context, jids []string) []string {
+	out := append([]string(nil), jids...)
+	for _, s := range jids {
+		j, err := types.ParseJID(s)
+		if err != nil {
+			continue
+		}
+		if o := c.alt(ctx, j); !o.IsEmpty() {
+			out = append(out, o.String())
+		}
+	}
+	return out
 }
 
 func isPN(j types.JID) bool { return !j.IsEmpty() && j.Server == types.DefaultUserServer }
@@ -208,7 +274,7 @@ func (c *Client) handle(raw any) {
 	case *events.Message:
 		c.onMessage(ctx, evt)
 	case *events.HistorySync:
-		c.onHistory(ctx, evt)
+		c.onHistory(evt)
 	case *events.Connected:
 		go c.syncContacts()
 		go c.syncGroups()
@@ -230,35 +296,41 @@ func (c *Client) handle(raw any) {
 			c.saveGroup(ctx, evt.JID, evt.Name.Name)
 		}
 	case *events.LoggedOut:
-		c.log.Errorf("WhatsApp cerró la sesión de este dispositivo; corré `wa-mcp login` para vincular de nuevo")
+		c.log.Errorf("WhatsApp logged this device out; run `wa-mcp login` to link it again")
 	}
 }
 
 func (c *Client) saveContact(ctx context.Context, j types.JID, ct store.Contact) {
+	c.putContact(ctx, j, ct, c.st.UpsertContact)
+}
+
+func (c *Client) putContact(ctx context.Context, j types.JID, ct store.Contact, put func(context.Context, store.Contact) error) {
 	j = c.canon(ctx, j)
-	if !storable(j) || j.Server == types.GroupServer {
+	if !storable(j) || j.Server == types.GroupServer || c.blocked(ctx, j) {
 		return
 	}
+	ct.PushName, ct.FullName = clipName(ct.PushName), clipName(ct.FullName)
 	ct.JID = j.String()
 	if isPN(j) {
 		ct.Phone = j.User
 	}
-	if err := c.st.UpsertContact(ctx, ct); err != nil {
-		c.log.Warnf("no pude guardar un contacto: %v", err)
+	if err := put(ctx, ct); err != nil {
+		c.log.Warnf("could not store a contact: %v", err)
 	}
 }
 
 func (c *Client) saveGroup(ctx context.Context, j types.JID, name string) {
-	if j.Server != types.GroupServer {
+	if j.Server != types.GroupServer || c.st.Blocked(j.ToNonAD().String()) {
 		return
 	}
-	if err := c.st.UpsertChat(ctx, store.Chat{JID: j.ToNonAD().String(), Name: name, IsGroup: true}); err != nil {
-		c.log.Warnf("no pude guardar un grupo: %v", err)
+	if err := c.st.UpsertChat(ctx, store.Chat{JID: j.ToNonAD().String(), Name: clipName(name), IsGroup: true}); err != nil {
+		c.log.Warnf("could not store a group: %v", err)
 	}
 }
 
 // resolve devuelve el chat y el remitente canónicos de un mensaje.
-// ok=false: el chat no es de un tipo que guardemos (estados, canales).
+// ok=false: el chat no es de un tipo que guardemos (estados, canales) o
+// está en la lista de excluidos.
 func (c *Client) resolve(ctx context.Context, info types.MessageInfo) (chat, sender string, ok bool) {
 	cj := info.Chat.ToNonAD()
 	sj := info.Sender.ToNonAD()
@@ -274,7 +346,7 @@ func (c *Client) resolve(ctx context.Context, info types.MessageInfo) (chat, sen
 		}
 	}
 	cj, sj = c.canon(ctx, cj), c.canon(ctx, sj)
-	if !storable(cj) {
+	if !storable(cj) || c.blocked(ctx, cj) {
 		return "", "", false
 	}
 	if info.IsFromMe {
@@ -285,12 +357,20 @@ func (c *Client) resolve(ctx context.Context, info types.MessageInfo) (chat, sen
 
 // convert arma el mensaje a guardar. ok=false: no se guarda.
 func (c *Client) convert(ctx context.Context, evt *events.Message) (store.Message, bool) {
-	if evt.Info.ID == "" {
+	if evt.Info.ID == "" || len(evt.Info.ID) > maxIDBytes {
 		return store.Message{}, false
 	}
 	text, kind, ok := extract(evt.Message)
 	if !ok {
 		return store.Message{}, false
+	}
+	// Lo que el remitente marcó para ver una vez o para que desaparezca
+	// no se guarda: queda solo la constancia de que hubo un mensaje.
+	switch {
+	case evt.IsViewOnce:
+		text, kind = "[view-once message, content not stored]", "other"
+	case evt.IsEphemeral:
+		text, kind = "[disappearing message, content not stored]", "other"
 	}
 	chat, sender, ok := c.resolve(ctx, evt.Info)
 	if !ok {
@@ -305,22 +385,24 @@ func (c *Client) convert(ctx context.Context, evt *events.Message) (store.Messag
 func (c *Client) onMessage(ctx context.Context, evt *events.Message) {
 	// Ediciones y borrados llegan como mensajes de protocolo.
 	if pm := evt.Message.GetProtocolMessage(); pm != nil {
+		// Solo valen sobre mensajes del mismo remitente: nadie puede
+		// editar ni borrar lo que escribió otro.
 		target := pm.GetKey().GetID()
-		chat, _, ok := c.resolve(ctx, evt.Info)
+		chat, sender, ok := c.resolve(ctx, evt.Info)
 		if !ok || target == "" {
 			return
 		}
 		var err error
 		switch pm.GetType() {
 		case waE2E.ProtocolMessage_REVOKE:
-			err = c.st.DeleteMessage(ctx, chat, target)
+			err = c.st.DeleteMessage(ctx, chat, target, sender)
 		case waE2E.ProtocolMessage_MESSAGE_EDIT:
-			if text, _, ok := extract(pm.GetEditedMessage()); ok {
-				err = c.st.UpdateMessageText(ctx, chat, target, text)
+			if text, _, ok := extract(pm.GetEditedMessage()); ok && !evt.IsEphemeral && !evt.IsViewOnce {
+				err = c.st.UpdateMessageText(ctx, chat, target, sender, text)
 			}
 		}
 		if err != nil {
-			c.log.Warnf("no pude aplicar una edición o borrado: %v", err)
+			c.log.Warnf("could not apply an edit or deletion: %v", err)
 		}
 		return
 	}
@@ -330,7 +412,7 @@ func (c *Client) onMessage(ctx context.Context, evt *events.Message) {
 		return
 	}
 	if err := c.st.UpsertMessages(ctx, []store.Message{m}); err != nil {
-		c.log.Warnf("no pude guardar un mensaje: %v", err)
+		c.log.Warnf("could not store a message: %v", err)
 		return
 	}
 	c.synced.Add(1)
@@ -341,19 +423,27 @@ func (c *Client) onMessage(ctx context.Context, evt *events.Message) {
 	}
 }
 
-func (c *Client) onHistory(ctx context.Context, evt *events.HistorySync) {
+func (c *Client) onHistory(evt *events.HistorySync) {
 	c.lastSync.Store(time.Now().UnixNano())
+	// Un plazo por tanda: un historial grande no puede agotar un único
+	// plazo y perder en silencio todo lo que viene después.
+	step := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), dbTimeout)
+	}
+	ctx, cancel := step()
 	for _, pn := range evt.Data.GetPushnames() {
 		if j, err := types.ParseJID(pn.GetID()); err == nil && pn.GetPushname() != "" {
 			c.saveContact(ctx, j, store.Contact{PushName: pn.GetPushname()})
 		}
 	}
+	cancel()
 	for _, conv := range evt.Data.GetConversations() {
 		chatJID, err := types.ParseJID(conv.GetID())
 		if err != nil {
 			continue
 		}
-		if chatJID.Server == types.GroupServer && conv.GetName() != "" {
+		ctx, cancel := step()
+		if chatJID.Server == types.GroupServer && conv.GetName() != "" && !c.blocked(ctx, chatJID) {
 			c.saveGroup(ctx, chatJID, conv.GetName())
 		}
 		var batch []store.Message
@@ -367,12 +457,13 @@ func (c *Client) onHistory(ctx context.Context, evt *events.HistorySync) {
 			}
 		}
 		if err := c.st.UpsertMessages(ctx, batch); err != nil {
-			c.log.Warnf("no pude guardar el historial de un chat: %v", err)
-			continue
+			c.log.Warnf("could not store the history of a chat: %v", err)
+		} else {
+			c.synced.Add(int64(len(batch)))
 		}
-		c.synced.Add(int64(len(batch)))
+		cancel()
+		c.lastSync.Store(time.Now().UnixNano())
 	}
-	c.lastSync.Store(time.Now().UnixNano())
 }
 
 // syncContacts copia la agenda de whatsmeow a la base local. No usa la red.
@@ -385,15 +476,17 @@ func (c *Client) syncContacts() {
 	defer cancel()
 	contacts, err := c.cli.Store.Contacts.GetAllContacts(ctx)
 	if err != nil {
-		c.log.Warnf("no pude leer la agenda: %v", err)
+		c.log.Warnf("could not read the address book: %v", err)
 		return
 	}
 	for j, info := range contacts {
-		name := info.FullName
-		if name == "" {
-			name = info.BusinessName
+		// FullName es lo que el usuario guardó en su agenda. El nombre de
+		// empresa lo elige la otra parte: va con los nombres no confiables.
+		push := info.PushName
+		if push == "" {
+			push = info.BusinessName
 		}
-		c.saveContact(ctx, j, store.Contact{FullName: name, PushName: info.PushName})
+		c.putContact(ctx, j, store.Contact{FullName: info.FullName, PushName: push}, c.st.SyncAddressBookContact)
 	}
 }
 
@@ -404,7 +497,7 @@ func (c *Client) syncGroups() {
 	defer cancel()
 	groups, err := c.cli.GetJoinedGroups(ctx)
 	if err != nil {
-		c.log.Warnf("no pude leer los grupos: %v", err)
+		c.log.Warnf("could not read the groups: %v", err)
 		return
 	}
 	for _, g := range groups {

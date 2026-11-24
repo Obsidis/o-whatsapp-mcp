@@ -22,7 +22,7 @@ func TestSeedAndSend(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	chats, err := st.ListChats(ctx, "", 0)
+	chats, err := st.ListChats(ctx, "", time.Time{}, 0)
 	if err != nil || len(chats) != 5 {
 		t.Fatalf("esperaba 5 chats: %d %v", len(chats), err)
 	}

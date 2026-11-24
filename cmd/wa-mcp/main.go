@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -21,22 +22,28 @@ import (
 	"github.com/obsidis/whatsapp-mcp/internal/wa"
 )
 
-const usage = `wa-mcp ` + mcpserver.Version + `: servidor MCP local de WhatsApp
+const usage = `wa-mcp ` + mcpserver.Version + `: local WhatsApp MCP server (stdio only, no open ports)
 
-Uso:
+Usage:
   wa-mcp login [--data-dir DIR]
-      Muestra un QR y vincula este equipo como dispositivo de WhatsApp.
-  wa-mcp serve [--data-dir DIR] [--max-sends-per-minute N] [--read-only] [--max-age-days N]
-      Sincroniza mensajes y atiende el protocolo MCP por stdio.
-      --read-only       no expone send_message
-      --max-age-days N  solo deja leer los últimos N días (0: sin límite)
-  wa-mcp demo [--data-dir DIR] [--read-only] [--max-age-days N]
-      Atiende el protocolo MCP con chats inventados y envío simulado.
-      No se conecta a WhatsApp ni toca tus datos reales.
+      Shows a QR code and links this machine as a WhatsApp device.
 
-Los datos viven en ~/.local/share/wa-mcp (carpeta 0700, archivos 0600).
-La demo usa ~/.local/share/wa-mcp-demo.
+  wa-mcp serve [--data-dir DIR] [--read-only] [--max-age-days N] [--max-sends-per-minute N]
+      Syncs messages and serves MCP over stdio.
+      --read-only               do not expose send_message at all
+      --max-age-days N          only expose chats and messages from the last N days (0: no limit)
+      --max-sends-per-minute N  send rate limit (default 5)
+
+  wa-mcp demo [--data-dir DIR] [--read-only] [--max-age-days N]
+      Serves MCP over made-up chats with simulated sending.
+      Never connects to WhatsApp and never touches your real data.
+
+Data lives in ~/.local/share/wa-mcp (directory 0700, files 0600).
+The demo uses ~/.local/share/wa-mcp-demo.
 `
+
+// maxAgeDaysCap evita que la cuenta en nanosegundos se desborde.
+const maxAgeDaysCap = 36500
 
 func main() {
 	if len(os.Args) < 2 {
@@ -66,25 +73,44 @@ func main() {
 
 func dataDirFlag(fs *flag.FlagSet) *string {
 	def, _ := config.DefaultDir()
-	return fs.String("data-dir", def, "carpeta de datos")
+	return fs.String("data-dir", def, "data directory")
 }
 
-// openStore abre la base de mensajes y aplica la lista de chats excluidos.
-func openStore(ctx context.Context, paths config.Paths) (*store.Store, error) {
-	st, err := store.Open(ctx, store.DSN(paths.MessagesDB))
+type readFlags struct {
+	readOnly   *bool
+	maxAgeDays *int
+}
+
+func addReadFlags(fs *flag.FlagSet) readFlags {
+	return readFlags{
+		readOnly:   fs.Bool("read-only", false, "do not expose send_message"),
+		maxAgeDays: fs.Int("max-age-days", 0, "only expose the last N days (0: no limit)"),
+	}
+}
+
+func (f readFlags) options() (mcpserver.Options, error) {
+	if *f.maxAgeDays < 0 || *f.maxAgeDays > maxAgeDaysCap {
+		return mcpserver.Options{}, fmt.Errorf("--max-age-days must be between 0 and %d", maxAgeDaysCap)
+	}
+	return mcpserver.Options{
+		ReadOnly: *f.readOnly,
+		MaxAge:   time.Duration(*f.maxAgeDays) * 24 * time.Hour,
+	}, nil
+}
+
+// readBlocklist lee la lista de excluidos. Una línea que no se entiende
+// frena el arranque: es preferible no arrancar a dejar expuesto un chat
+// que el usuario cree excluido.
+func readBlocklist(paths config.Paths) ([]string, error) {
+	jids, bad, err := guard.ReadList(paths.Blocklist)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cannot read the blocklist: %w", err)
 	}
-	blocked, err := guard.ReadList(paths.Blocklist)
-	if err != nil {
-		st.Close()
-		return nil, fmt.Errorf("no pude leer la lista de excluidos: %w", err)
+	if len(bad) > 0 {
+		return nil, fmt.Errorf("%s: cannot understand line(s) %v. Each line must be a phone number with country code or a JID, "+
+			"with comments after #. Refusing to start so that no chat you meant to exclude is exposed", paths.Blocklist, bad)
 	}
-	if err := st.SetBlocklist(ctx, blocked); err != nil {
-		st.Close()
-		return nil, err
-	}
-	return st, nil
+	return jids, nil
 }
 
 // tryLock toma el lock exclusivo de la sesión de WhatsApp. El archivo
@@ -104,6 +130,25 @@ func tryLock(path string) (*os.File, bool, error) {
 	return f, true, nil
 }
 
+// openLinked abre la sesión de WhatsApp y aplica la lista de excluidos,
+// ampliada con la otra forma (teléfono o LID) de cada número. Solo lo
+// llama el proceso que tiene el lock.
+func openLinked(ctx context.Context, paths config.Paths, st *store.Store) (*wa.Client, error) {
+	blocked, err := readBlocklist(paths)
+	if err != nil {
+		return nil, err
+	}
+	client, err := wa.Open(ctx, store.DSN(paths.SessionDB), st, os.Stderr)
+	if err != nil {
+		return nil, err
+	}
+	if err := st.SetBlocklist(ctx, client.ExpandJIDs(ctx, blocked)); err != nil {
+		client.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
 func runLogin(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
 	dir := dataDirFlag(fs)
@@ -121,16 +166,16 @@ func runLogin(args []string) error {
 		return err
 	}
 	if !ok {
-		return errors.New("hay otra instancia de wa-mcp usando la sesión; cerrala (por ejemplo, salí de Claude Code) y reintentá")
+		return errors.New("another wa-mcp instance is using the session; close it (for example, quit Claude Code) and try again")
 	}
 	defer lock.Close()
 
-	st, err := openStore(ctx, paths)
+	st, err := store.Open(ctx, store.DSN(paths.MessagesDB))
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	client, err := wa.Open(ctx, store.DSN(paths.SessionDB), st, os.Stderr)
+	client, err := openLinked(ctx, paths, st)
 	if err != nil {
 		return err
 	}
@@ -138,8 +183,8 @@ func runLogin(args []string) error {
 
 	err = client.Login(ctx, os.Stdout)
 	if errors.Is(err, wa.ErrAlreadyLinked) {
-		fmt.Println("Ya hay una sesión vinculada en", paths.Dir)
-		fmt.Println("Para vincular de nuevo, cerrá la sesión desde el teléfono (Dispositivos vinculados) y borrá session.db.")
+		fmt.Println("A session is already linked in", paths.Dir)
+		fmt.Println("To link again, log this device out from your phone (Linked devices) and delete session.db.")
 		return nil
 	}
 	return err
@@ -148,15 +193,15 @@ func runLogin(args []string) error {
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	dir := dataDirFlag(fs)
-	maxSends := fs.Int("max-sends-per-minute", guard.DefaultMaxPerMinute, "límite de envíos por minuto")
-	readOnly := fs.Bool("read-only", false, "no exponer send_message")
-	maxAgeDays := fs.Int("max-age-days", 0, "solo leer los últimos N días (0: sin límite)")
+	maxSends := fs.Int("max-sends-per-minute", guard.DefaultMaxPerMinute, "send rate limit")
+	rf := addReadFlags(fs)
 	fs.Parse(args)
 	if *maxSends < 1 {
-		return errors.New("--max-sends-per-minute debe ser al menos 1")
+		return errors.New("--max-sends-per-minute must be at least 1")
 	}
-	if *maxAgeDays < 0 {
-		return errors.New("--max-age-days no puede ser negativo")
+	opts, err := rf.options()
+	if err != nil {
+		return err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -166,7 +211,11 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(ctx, paths)
+	// Validar la lista antes de abrir nada, tenga o no el lock.
+	if _, err := readBlocklist(paths); err != nil {
+		return err
+	}
+	st, err := store.Open(ctx, store.DSN(paths.MessagesDB))
 	if err != nil {
 		return err
 	}
@@ -180,36 +229,43 @@ func runServe(args []string) error {
 	case err != nil:
 		return err
 	case !ok:
-		fmt.Fprintln(os.Stderr, "wa-mcp: otra instancia tiene la conexión con WhatsApp; esta arranca en modo solo lectura")
+		// La instancia con el lock ya aplicó la lista de excluidos.
+		fmt.Fprintln(os.Stderr, "wa-mcp: another instance holds the WhatsApp connection; this one starts without sending")
 	default:
 		defer lock.Close()
-		client, err := wa.Open(ctx, store.DSN(paths.SessionDB), st, os.Stderr)
+		client, err := openLinked(ctx, paths, st)
 		if err != nil {
 			return err
 		}
 		defer client.Close()
 		if !client.Linked() {
-			fmt.Fprintln(os.Stderr, "wa-mcp: no hay sesión vinculada; corré `wa-mcp login`. Arranco en modo solo lectura")
+			fmt.Fprintln(os.Stderr, "wa-mcp: no linked session; run `wa-mcp login`. Starting without a connection")
 		} else {
 			if err := client.Connect(); err != nil {
-				// whatsmeow reintenta solo cuando ya hubo conexión; acá
-				// seguimos sirviendo lo que hay en disco.
-				fmt.Fprintln(os.Stderr, "wa-mcp: no pude conectar con WhatsApp:", err)
+				// Seguimos sirviendo lo que hay en disco.
+				fmt.Fprintln(os.Stderr, "wa-mcp: could not connect to WhatsApp:", err)
 			}
-			if !*readOnly {
+			if !opts.ReadOnly {
 				sender = client
 			}
 		}
 	}
 
-	srv := mcpserver.New(st, g, sender, mcpserver.Options{
-		ReadOnly: *readOnly,
-		MaxAge:   time.Duration(*maxAgeDays) * 24 * time.Hour,
-	})
+	srv := mcpserver.New(st, g, sender, opts)
 	if err := srv.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
 	return nil
+}
+
+// sameDir compara dos carpetas resolviendo enlaces simbólicos.
+func sameDir(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	return ra == rb
 }
 
 // runDemo sirve MCP sobre una base de chats inventados. Nunca abre la
@@ -217,51 +273,55 @@ func runServe(args []string) error {
 func runDemo(args []string) error {
 	fs := flag.NewFlagSet("demo", flag.ExitOnError)
 	real, _ := config.DefaultDir()
-	dir := fs.String("data-dir", real+"-demo", "carpeta de datos de la demo")
-	readOnly := fs.Bool("read-only", false, "no exponer send_message")
-	maxAgeDays := fs.Int("max-age-days", 0, "solo leer los últimos N días (0: sin límite)")
+	dir := fs.String("data-dir", real+"-demo", "demo data directory")
+	rf := addReadFlags(fs)
 	fs.Parse(args)
-	if *maxAgeDays < 0 {
-		return errors.New("--max-age-days no puede ser negativo")
+	opts, err := rf.options()
+	if err != nil {
+		return err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if abs, err := filepath.Abs(*dir); err == nil && sameDir(abs, real) {
+		return errors.New("the demo cannot use the real data directory")
+	}
 	paths, err := config.Prepare(*dir)
 	if err != nil {
 		return err
 	}
-	if paths.Dir == real {
-		return errors.New("la demo no puede usar la carpeta de datos real")
-	}
 	if fi, err := os.Stat(paths.SessionDB); err == nil && fi.Size() > 0 {
-		return fmt.Errorf("%s tiene una sesión de WhatsApp: la demo solo corre en una carpeta sin sesión", paths.Dir)
+		return fmt.Errorf("%s holds a WhatsApp session: the demo only runs in a directory without one", paths.Dir)
 	}
-	st, err := openStore(ctx, paths)
+	blocked, err := readBlocklist(paths)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(ctx, store.DSN(paths.MessagesDB))
 	if err != nil {
 		return err
 	}
 	defer st.Close()
+	if err := st.SetBlocklist(ctx, blocked); err != nil {
+		return err
+	}
 	switch err := demo.Seed(ctx, st, time.Now()); {
 	case err == nil:
-		fmt.Fprintln(os.Stderr, "wa-mcp: demo sembrada en", paths.Dir)
+		fmt.Fprintln(os.Stderr, "wa-mcp: demo data created in", paths.Dir)
 	case errors.Is(err, demo.ErrNotEmpty):
 		// Ya estaba sembrada: se reutiliza.
 	default:
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "wa-mcp: MODO DEMO, chats inventados y envío simulado")
+	fmt.Fprintln(os.Stderr, "wa-mcp: DEMO MODE, made-up chats and simulated sending")
 
 	var sender mcpserver.Sender
-	if !*readOnly {
+	if !opts.ReadOnly {
 		sender = &demo.Sender{Store: st}
 	}
 	g := guard.New(paths.Allowlist, paths.SendLog, guard.DefaultMaxPerMinute)
-	srv := mcpserver.New(st, g, sender, mcpserver.Options{
-		ReadOnly: *readOnly,
-		MaxAge:   time.Duration(*maxAgeDays) * 24 * time.Hour,
-	})
+	srv := mcpserver.New(st, g, sender, opts)
 	if err := srv.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}

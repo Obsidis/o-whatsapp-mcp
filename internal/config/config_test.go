@@ -52,3 +52,35 @@ func assertPerm(t *testing.T, path string, want os.FileMode) {
 		t.Errorf("%s: permisos %o, esperaba %o", path, got, want)
 	}
 }
+
+func TestSymlinksAreRefused(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "wa-mcp")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outside, 0o644); err != nil { // el umask del proceso puede haberlo cerrado
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "sends.log")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Prepare(dir); err == nil {
+		t.Fatal("un enlace simbólico dentro de la carpeta de datos debería rechazarse")
+	}
+	st, _ := os.Stat(outside)
+	if st.Mode().Perm() != 0o644 {
+		t.Errorf("se tocaron los permisos de un archivo externo: %o", st.Mode().Perm())
+	}
+}
+
+func TestOddPathsAreRefused(t *testing.T) {
+	for _, name := range []string{"a?b", "a#b", "a%b"} {
+		if _, err := Prepare(filepath.Join(t.TempDir(), name)); err == nil {
+			t.Errorf("%q debería rechazarse", name)
+		}
+	}
+}

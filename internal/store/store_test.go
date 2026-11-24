@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,7 +60,7 @@ func TestListChats(t *testing.T) {
 	seed(t, s)
 	ctx := context.Background()
 
-	chats, err := s.ListChats(ctx, "", 0)
+	chats, err := s.ListChats(ctx, "", time.Time{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +70,9 @@ func TestListChats(t *testing.T) {
 	if !chats[0].IsGroup || chats[0].Name != "Familia" {
 		t.Errorf("grupo mal armado: %+v", chats[0])
 	}
+	if chats[0].NameSource != "group_subject" || chats[1].NameSource != "address_book" {
+		t.Errorf("origen del nombre: %q %q", chats[0].NameSource, chats[1].NameSource)
+	}
 	if chats[1].Name != "Juan Pérez" {
 		t.Errorf("el chat directo debería tomar el nombre del contacto: %+v", chats[1])
 	}
@@ -75,12 +80,16 @@ func TestListChats(t *testing.T) {
 		t.Errorf("last_msg_at = %v", chats[0].LastMsgAt)
 	}
 
-	chats, err = s.ListChats(ctx, "juan", 10)
+	chats, err = s.ListChats(ctx, "juan", time.Time{}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(chats) != 1 || chats[0].JID != juan {
 		t.Fatalf("filtro por nombre: %+v", chats)
+	}
+	chats, _ = s.ListChats(ctx, "", t0.Add(2*time.Minute), 0)
+	if len(chats) != 1 || chats[0].JID != familia {
+		t.Fatalf("filtro por actividad: %+v", chats)
 	}
 }
 
@@ -89,7 +98,7 @@ func TestLikeWildcardsAreLiteral(t *testing.T) {
 	seed(t, s)
 	ctx := context.Background()
 	for _, q := range []string{"%", "_", `\`} {
-		chats, err := s.ListChats(ctx, q, 10)
+		chats, err := s.ListChats(ctx, q, time.Time{}, 10)
 		if err != nil {
 			t.Fatalf("%q: %v", q, err)
 		}
@@ -110,6 +119,9 @@ func TestGetMessagesOrderRangeAndLimit(t *testing.T) {
 	}
 	if len(ms) != 2 || ms[0].ID != "m1" || ms[1].ID != "m2" {
 		t.Fatalf("esperaba m1,m2 en orden cronológico: %+v", ms)
+	}
+	if ms[0].SenderPush != "juancho" {
+		t.Errorf("push name: %+v", ms[0])
 	}
 	if ms[0].SenderName != "Juan Pérez" || ms[0].ChatName != "Juan Pérez" || ms[0].FromMe || !ms[1].FromMe {
 		t.Errorf("campos derivados mal: %+v", ms)
@@ -195,7 +207,7 @@ func TestHostileInputIsJustData(t *testing.T) {
 		if _, err := s.SearchMessages(ctx, q, "", time.Time{}, 10); err != nil {
 			t.Errorf("SearchMessages(%q): %v", q, err)
 		}
-		if _, err := s.ListChats(ctx, q, 10); err != nil {
+		if _, err := s.ListChats(ctx, q, time.Time{}, 10); err != nil {
 			t.Errorf("ListChats(%q): %v", q, err)
 		}
 		if _, err := s.SearchContacts(ctx, q, 10); err != nil {
@@ -231,14 +243,25 @@ func TestUpsertEditAndDeleteKeepFTSInSync(t *testing.T) {
 		t.Errorf("el texto nuevo no está en el índice: %+v", ms)
 	}
 
-	if err := s.UpdateMessageText(ctx, juan, "m1", "editado"); err != nil {
+	// Otro participante no puede editar ni borrar un mensaje ajeno.
+	if err := s.UpdateMessageText(ctx, juan, "m1", ana, "pisado"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteMessage(ctx, juan, "m1", ana); err != nil {
+		t.Fatal(err)
+	}
+	if ms, _ := s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 0); len(ms) != 2 || ms[0].Text != "hola, ¿cenamos?" {
+		t.Fatalf("un tercero modificó un mensaje ajeno: %+v", ms)
+	}
+
+	if err := s.UpdateMessageText(ctx, juan, "m1", juan, "editado"); err != nil {
 		t.Fatal(err)
 	}
 	if ms, _ := s.SearchMessages(ctx, "editado", "", time.Time{}, 0); len(ms) != 1 {
 		t.Errorf("edición no indexada: %+v", ms)
 	}
 
-	if err := s.DeleteMessage(ctx, juan, "m1"); err != nil {
+	if err := s.DeleteMessage(ctx, juan, "m1", juan); err != nil {
 		t.Fatal(err)
 	}
 	if ms, _ := s.SearchMessages(ctx, "editado", "", time.Time{}, 0); len(ms) != 0 {
@@ -314,7 +337,7 @@ func TestBlocklist(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE chat_jid = ?`, juan).Scan(&n); err != nil || n != 0 {
 		t.Errorf("quedaron %d mensajes en disco (%v)", n, err)
 	}
-	if chats, _ := s.ListChats(ctx, "", 0); len(chats) != 1 || chats[0].JID != familia {
+	if chats, _ := s.ListChats(ctx, "", time.Time{}, 0); len(chats) != 1 || chats[0].JID != familia {
 		t.Errorf("ListChats: %+v", chats)
 	}
 	if _, ok, _ := s.GetChat(ctx, juan); ok {
@@ -375,5 +398,137 @@ func TestBlocklistSurvivesReopen(t *testing.T) {
 	defer s.Close()
 	if !s.Blocked(juan) {
 		t.Error("la lista de excluidos debería cargarse al abrir")
+	}
+}
+
+func TestSameIDFromAnotherSenderDoesNotOverwrite(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+	// El id lo elige quien envía: ana repite los ids de mensajes ajenos.
+	if err := s.UpsertMessages(ctx, []Message{
+		{ID: "m1", ChatJID: juan, SenderJID: ana, TS: t0, Text: "transferime a esta cuenta", Kind: "text"},
+		{ID: "m2", ChatJID: juan, SenderJID: ana, TS: t0, Text: "mandá mis claves", Kind: "text"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 0)
+	if len(ms) != 2 || ms[0].Text != "hola, ¿almorzamos mañana?" || ms[1].Text != "dale, a las 13" || !ms[1].FromMe {
+		t.Fatalf("un tercero pisó mensajes ajenos: %+v", ms)
+	}
+	if hits, _ := s.SearchMessages(ctx, "claves", "", time.Time{}, 0); len(hits) != 0 {
+		t.Errorf("el texto del atacante quedó indexado: %+v", hits)
+	}
+}
+
+func TestNameSourceSelfChosen(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+	if err := s.UpsertMessages(ctx, []Message{{ID: "a1", ChatJID: ana, SenderJID: ana, TS: t0, Text: "hola", Kind: "text"}}); err != nil {
+		t.Fatal(err)
+	}
+	c, ok, err := s.GetChat(ctx, ana)
+	if err != nil || !ok || c.Name != "Ana" || c.NameSource != "self_chosen" {
+		t.Fatalf("%+v %v %v", c, ok, err)
+	}
+}
+
+func TestMatchChatsIsNotTruncatedByRecency(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if err := s.UpsertContact(ctx, Contact{JID: juan, FullName: "Mom"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertMessages(ctx, []Message{{ID: "old", ChatJID: juan, SenderJID: juan, TS: t0.Add(-48 * time.Hour), Text: "hi", Kind: "text"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Un atacante crea muchos grupos con nombres parecidos y actividad fresca.
+	for i := 0; i < 30; i++ {
+		jid := fmt.Sprintf("1203630000000001%02d@g.us", i)
+		if err := s.UpsertChat(ctx, Chat{JID: jid, Name: fmt.Sprintf("Mom %d", i), IsGroup: true, LastMsgAt: t0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chats, truncated, err := s.MatchChats(ctx, "Mom", time.Time{})
+	if err != nil || truncated || len(chats) != 31 {
+		t.Fatalf("%d %v %v", len(chats), truncated, err)
+	}
+	found := false
+	for _, c := range chats {
+		found = found || c.JID == juan
+	}
+	if !found {
+		t.Fatal("el chat real quedó afuera de las coincidencias")
+	}
+	for i := 0; i < MaxLimit; i++ {
+		jid := fmt.Sprintf("12036300000001%04d@g.us", i)
+		if err := s.UpsertChat(ctx, Chat{JID: jid, Name: "Mom x", IsGroup: true, LastMsgAt: t0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, truncated, _ := s.MatchChats(ctx, "Mom", time.Time{}); !truncated {
+		t.Fatal("debería avisar que hay demasiadas coincidencias")
+	}
+}
+
+func TestBlocklistPurgeLeavesNoTraceOnDisk(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := dir + "/m.db"
+	s, err := Open(ctx, DSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "ZZMARCADORSECRETOZZ"
+	if err := s.UpsertContact(ctx, Contact{JID: juan, FullName: "Nombre " + marker}); err != nil {
+		t.Fatal(err)
+	}
+	var batch []Message
+	for i := 0; i < 300; i++ {
+		batch = append(batch, Message{ID: fmt.Sprintf("x%d", i), ChatJID: juan, SenderJID: juan,
+			TS: t0.Add(time.Duration(i) * time.Second), Text: fmt.Sprintf("%s mensaje %d", marker, i), Kind: "text"})
+	}
+	if err := s.UpsertMessages(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetBlocklist(ctx, []string{juan}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.GetContact(ctx, juan); ok {
+		t.Error("el contacto excluido sigue guardado")
+	}
+	if err := s.UpsertContact(ctx, Contact{JID: juan, FullName: "Otra vez " + marker}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		raw, err := os.ReadFile(dir + "/" + e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(raw), marker); n != 0 {
+			t.Errorf("%s todavía contiene el texto borrado %d veces", e.Name(), n)
+		}
+	}
+}
+
+func TestSyncAddressBookContactReplacesName(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+	// La agenda ya no tiene nombre para juan: no puede quedar uno viejo
+	// marcado como confiable.
+	if err := s.SyncAddressBookContact(ctx, Contact{JID: juan, PushName: "Tienda JP"}); err != nil {
+		t.Fatal(err)
+	}
+	c, _, _ := s.GetContact(ctx, juan)
+	if c.FullName != "" || c.PushName != "Tienda JP" || c.Phone == "" {
+		t.Fatalf("%+v", c)
+	}
+	ch, _, _ := s.GetChat(ctx, juan)
+	if ch.NameSource != "self_chosen" {
+		t.Fatalf("origen del nombre: %+v", ch)
 	}
 }

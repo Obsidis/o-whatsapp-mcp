@@ -195,12 +195,12 @@ func TestValidateText(t *testing.T) {
 	}
 }
 
-func TestLogSend(t *testing.T) {
+func TestLogAttempt(t *testing.T) {
 	g, _, logPath := newGuard(t, "", 5)
-	if err := g.LogSend(juan, "texto secreto", "MSG1", nil); err != nil {
+	if err := g.LogAttempt(juan, "texto secreto", OutcomeSent, "MSG1", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.LogSend(ana, "otro", "", errors.New("sin conexión")); err != nil {
+	if err := g.LogAttempt(ana, "otro", OutcomeDenied, "", "bad token"); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(logPath)
@@ -221,10 +221,10 @@ func TestLogSend(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &e2); err != nil {
 		t.Fatal(err)
 	}
-	if e1.To != juan || e1.SHA256 != HashText("texto secreto") || !e1.OK || e1.MsgID != "MSG1" || e1.TS != "2026-11-24T10:00:00Z" {
+	if e1.To != juan || e1.SHA256 != HashText("texto secreto") || e1.Outcome != "sent" || e1.MsgID != "MSG1" || e1.TS != "2026-11-24T10:00:00Z" {
 		t.Errorf("%+v", e1)
 	}
-	if e2.OK || e2.Error != "sin conexión" {
+	if e2.Outcome != "denied" || e2.Reason != "bad token" {
 		t.Errorf("%+v", e2)
 	}
 	st, _ := os.Stat(logPath)
@@ -236,13 +236,19 @@ func TestLogSend(t *testing.T) {
 func TestReadList(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "l.txt")
-	os.WriteFile(p, []byte("# x\n5491111111111 # juan\nbasura\n\n120363000000000001@g.us\n"), 0o600)
-	got, err := ReadList(p)
-	if err != nil || len(got) != 2 || got[0] != juan || got[1] != "120363000000000001@g.us" {
-		t.Fatalf("%v %v", got, err)
+	os.WriteFile(p, []byte("\ufeff# x\n5491111111111 # juan\n\n120363000000000001@G.US\n"), 0o600)
+	got, bad, err := ReadList(p)
+	if err != nil || len(bad) != 0 || len(got) != 2 || got[0] != juan || got[1] != "120363000000000001@g.us" {
+		t.Fatalf("%v %v %v", got, bad, err)
 	}
-	got, err = ReadList(filepath.Join(dir, "no-existe"))
-	if err != nil || len(got) != 0 {
-		t.Fatalf("archivo inexistente: %v %v", got, err)
+	got, bad, err = ReadList(filepath.Join(dir, "no-existe"))
+	if err != nil || len(got) != 0 || len(bad) != 0 {
+		t.Fatalf("archivo inexistente: %v %v %v", got, bad, err)
+	}
+	// Las líneas que no se entienden se informan, no se descartan en silencio.
+	os.WriteFile(p, []byte("5491111111111\n+54 9 11 2233-4455 Juan\n5491122334455 // ex\nMom\n5491122334455@c.us\n"), 0o600)
+	got, bad, err = ReadList(p)
+	if err != nil || len(got) != 1 || len(bad) != 4 || bad[0] != 2 || bad[3] != 5 {
+		t.Fatalf("%v %v %v", got, bad, err)
 	}
 }

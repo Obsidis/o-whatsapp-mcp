@@ -30,9 +30,9 @@ const (
 )
 
 var (
-	ErrRateLimited  = errors.New("límite de envíos por minuto alcanzado; esperá antes de reintentar")
-	ErrBadToken     = errors.New("confirm_token inválido, vencido o emitido para otro destinatario o texto; pedí una vista previa nueva")
-	ErrMissingToken = errors.New("confirm=true requiere el confirm_token de la vista previa")
+	ErrRateLimited  = errors.New("per-minute send limit reached; wait before retrying")
+	ErrBadToken     = errors.New("confirm_token is invalid, expired, or was issued for a different recipient or text; request a new preview")
+	ErrMissingToken = errors.New("confirm=true requires the confirm_token returned by the preview")
 )
 
 // NormalizeRecipient convierte un teléfono o JID en un JID canónico.
@@ -40,7 +40,7 @@ var (
 // "x@g.us" o "x@lid" (identificador que usa WhatsApp cuando no expone el
 // teléfono). No resuelve nombres.
 func NormalizeRecipient(s string) (string, bool) {
-	s = strings.TrimSpace(s)
+	s = strings.TrimSpace(strings.TrimPrefix(s, "\ufeff"))
 	if s == "" {
 		return "", false
 	}
@@ -48,6 +48,7 @@ func NormalizeRecipient(s string) (string, bool) {
 		if user == "" || strings.ContainsAny(s, " \t\r\n") {
 			return "", false
 		}
+		server = strings.ToLower(server)
 		switch server {
 		case "s.whatsapp.net", "lid":
 			if !allDigits(user) {
@@ -124,6 +125,7 @@ type Guard struct {
 	maxPerMinute  int
 	now           func() time.Time
 
+	logMu  sync.Mutex
 	mu     sync.Mutex
 	sent   []time.Time
 	tokens map[string]pending
@@ -147,38 +149,44 @@ func New(allowlistPath, logPath string, maxPerMinute int) *Guard {
 func (g *Guard) SetClock(now func() time.Time) { g.now = now }
 
 // ReadList lee un archivo de destinatarios editado a mano: un teléfono o
-// JID por línea, con comentarios después de #. Las líneas inválidas se
-// ignoran. Si el archivo no existe devuelve una lista vacía.
-func ReadList(path string) ([]string, error) {
+// JID por línea, con comentarios después de #. Devuelve los JID válidos
+// y los números de línea que no pudo interpretar. Si el archivo no existe
+// devuelve listas vacías.
+func ReadList(path string) (jids []string, badLines []int, err error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
-	var out []string
 	sc := bufio.NewScanner(f)
-	for sc.Scan() {
+	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
 		if i := strings.IndexByte(line, '#'); i >= 0 {
 			line = line[:i]
 		}
-		if n, ok := NormalizeRecipient(line); ok {
-			out = append(out, n)
+		line = strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
+		if line == "" {
+			continue
+		}
+		if j, ok := NormalizeRecipient(line); ok {
+			jids = append(jids, j)
+		} else {
+			badLines = append(badLines, n)
 		}
 	}
-	return out, sc.Err()
+	return jids, badLines, sc.Err()
 }
 
 // Allowed informa si el JID está en la allowlist. El archivo se relee en
-// cada consulta porque se edita a mano. Si no se puede leer, nadie está
-// permitido.
+// cada consulta porque se edita a mano. Una línea inválida no habilita a
+// nadie; si el archivo no se puede leer, nadie está permitido.
 func (g *Guard) Allowed(jid string) (bool, error) {
-	list, err := ReadList(g.allowlistPath)
+	list, _, err := ReadList(g.allowlistPath)
 	if err != nil {
-		return false, fmt.Errorf("no pude leer la allowlist: %w", err)
+		return false, fmt.Errorf("cannot read the allowlist: %w", err)
 	}
 	for _, n := range list {
 		if n == jid {
@@ -191,10 +199,10 @@ func (g *Guard) Allowed(jid string) (bool, error) {
 // ValidateText rechaza textos vacíos o demasiado largos.
 func ValidateText(text string) error {
 	if strings.TrimSpace(text) == "" {
-		return errors.New("el texto está vacío")
+		return errors.New("the text is empty")
 	}
 	if len(text) > MaxTextLen {
-		return fmt.Errorf("el texto supera los %d bytes", MaxTextLen)
+		return fmt.Errorf("the text is longer than %d bytes", MaxTextLen)
 	}
 	return nil
 }
@@ -297,35 +305,42 @@ func (g *Guard) takeSlotLocked(now time.Time) error {
 	return nil
 }
 
+// Resultados posibles de un intento de envío en sends.log.
+const (
+	OutcomeSent    = "sent"    // enviado
+	OutcomeFailed  = "failed"  // autorizado, pero el envío falló
+	OutcomePreview = "preview" // no enviado: se devolvió una vista previa
+	OutcomeDenied  = "denied"  // rechazado: token, límite, chat excluido, sin conexión
+)
+
 type logEntry struct {
-	TS     string `json:"ts"`
-	To     string `json:"to"`
-	SHA256 string `json:"text_sha256"`
-	OK     bool   `json:"ok"`
-	MsgID  string `json:"message_id,omitempty"`
-	Error  string `json:"error,omitempty"`
+	TS      string `json:"ts"`
+	To      string `json:"to"`
+	SHA256  string `json:"text_sha256"`
+	Outcome string `json:"outcome"`
+	MsgID   string `json:"message_id,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 
-// LogSend agrega una línea JSON al log de envíos. Nunca guarda el texto,
-// solo su hash.
-func (g *Guard) LogSend(jid, text, msgID string, sendErr error) error {
-	e := logEntry{
-		TS:     g.now().UTC().Format(time.RFC3339),
-		To:     jid,
-		SHA256: HashText(text),
-		OK:     sendErr == nil,
-		MsgID:  msgID,
-	}
-	if sendErr != nil {
-		e.Error = sendErr.Error()
-	}
-	line, err := json.Marshal(e)
+// LogAttempt agrega una línea JSON a sends.log por cada intento de
+// envío, incluidos los rechazados. Nunca guarda el texto, solo su hash.
+func (g *Guard) LogAttempt(jid, text, outcome, msgID, reason string) error {
+	line, err := json.Marshal(logEntry{
+		TS:      g.now().UTC().Format(time.RFC3339),
+		To:      jid,
+		SHA256:  HashText(text),
+		Outcome: outcome,
+		MsgID:   msgID,
+		Reason:  reason,
+	})
 	if err != nil {
 		return err
 	}
+	g.logMu.Lock()
+	defer g.logMu.Unlock()
 	f, err := os.OpenFile(g.logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("no pude abrir el log de envíos: %w", err)
+		return fmt.Errorf("cannot open the send log: %w", err)
 	}
 	defer f.Close()
 	if _, err := f.Write(append(line, '\n')); err != nil {
