@@ -36,8 +36,9 @@ var (
 )
 
 // NormalizeRecipient convierte un teléfono o JID en un JID canónico.
-// Acepta "+54 9 11 2233-4455", "5491122334455", "x@s.whatsapp.net" o
-// "x@g.us". No resuelve nombres.
+// Acepta "+54 9 11 2233-4455", "5491122334455", "x@s.whatsapp.net",
+// "x@g.us" o "x@lid" (identificador que usa WhatsApp cuando no expone el
+// teléfono). No resuelve nombres.
 func NormalizeRecipient(s string) (string, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -48,7 +49,7 @@ func NormalizeRecipient(s string) (string, bool) {
 			return "", false
 		}
 		switch server {
-		case "s.whatsapp.net":
+		case "s.whatsapp.net", "lid":
 			if !allDigits(user) {
 				return "", false
 			}

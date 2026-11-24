@@ -49,7 +49,7 @@ func TestNormalizeRecipient(t *testing.T) {
 		}
 	}
 	for _, in := range []string{"", "Juan", "123", "abc@s.whatsapp.net", "@g.us", "549@evil.com",
-		"549 11@s.whatsapp.net", "status@broadcast", "5491111111111@lid", "12345678901234567890"} {
+		"549 11@s.whatsapp.net", "status@broadcast", "abc@lid", "12345678901234567890"} {
 		if got, valid := NormalizeRecipient(in); valid {
 			t.Errorf("NormalizeRecipient(%q) debería fallar, dio %q", in, got)
 		}

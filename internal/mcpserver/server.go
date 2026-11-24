@@ -117,7 +117,7 @@ func (s *server) resolveChat(ctx context.Context, ref string) (store.Chat, error
 		return c, nil
 	}
 	if strings.Contains(ref, "@") {
-		return store.Chat{}, fmt.Errorf("JID no soportado: solo @s.whatsapp.net y @g.us")
+		return store.Chat{}, fmt.Errorf("JID no soportado: solo @s.whatsapp.net, @g.us y @lid")
 	}
 
 	cands, err := s.st.ListChats(ctx, ref, 10)
