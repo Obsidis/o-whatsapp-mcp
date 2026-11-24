@@ -1,0 +1,317 @@
+// Package guard concentra los controles de envío: allowlist local,
+// confirmación en dos pasos, límite por minuto y log de envíos.
+package guard
+
+import (
+	"bufio"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	// DefaultMaxPerMinute es el límite de envíos por minuto por defecto.
+	DefaultMaxPerMinute = 5
+	// TokenTTL es la vida de un token de confirmación.
+	TokenTTL = 5 * time.Minute
+	// MaxTextLen es el largo máximo de un mensaje saliente, en bytes.
+	MaxTextLen = 4096
+
+	maxPendingTokens = 64
+	userServer       = "@s.whatsapp.net"
+)
+
+var (
+	ErrRateLimited  = errors.New("límite de envíos por minuto alcanzado; esperá antes de reintentar")
+	ErrBadToken     = errors.New("confirm_token inválido, vencido o emitido para otro destinatario o texto; pedí una vista previa nueva")
+	ErrMissingToken = errors.New("confirm=true requiere el confirm_token de la vista previa")
+)
+
+// NormalizeRecipient convierte un teléfono o JID en un JID canónico.
+// Acepta "+54 9 11 2233-4455", "5491122334455", "x@s.whatsapp.net" o
+// "x@g.us". No resuelve nombres.
+func NormalizeRecipient(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", false
+	}
+	if user, server, ok := strings.Cut(s, "@"); ok {
+		if user == "" || strings.ContainsAny(s, " \t\r\n") {
+			return "", false
+		}
+		switch server {
+		case "s.whatsapp.net":
+			if !allDigits(user) {
+				return "", false
+			}
+		case "g.us":
+			if !groupUser(user) {
+				return "", false
+			}
+		default:
+			return "", false
+		}
+		return user + "@" + server, true
+	}
+	digits := strings.NewReplacer(" ", "", "-", "", "(", "", ")", "", ".", "").Replace(strings.TrimPrefix(s, "+"))
+	if len(digits) < 7 || len(digits) > 15 || !allDigits(digits) {
+		return "", false
+	}
+	return digits + userServer, true
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func groupUser(s string) bool {
+	for _, r := range s {
+		if (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// HashText devuelve el SHA-256 en hex del texto.
+func HashText(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+func bindingHash(jid, text string) string {
+	sum := sha256.Sum256([]byte(jid + "\x00" + text))
+	return hex.EncodeToString(sum[:])
+}
+
+type pending struct {
+	binding string
+	expires time.Time
+}
+
+// Decision es el resultado de Authorize.
+type Decision struct {
+	// Send indica que el envío está autorizado y ya consumió cupo.
+	Send bool
+	// Token viene cargado cuando Send es false: hace falta mostrar el
+	// texto al usuario y repetir la llamada con confirm=true y este token.
+	Token string
+	// Allowlisted indica que la autorización vino de la allowlist.
+	Allowlisted bool
+}
+
+// Guard es seguro para uso concurrente.
+type Guard struct {
+	allowlistPath string
+	logPath       string
+	maxPerMinute  int
+	now           func() time.Time
+
+	mu     sync.Mutex
+	sent   []time.Time
+	tokens map[string]pending
+}
+
+// New crea un Guard. maxPerMinute <= 0 usa el default.
+func New(allowlistPath, logPath string, maxPerMinute int) *Guard {
+	if maxPerMinute <= 0 {
+		maxPerMinute = DefaultMaxPerMinute
+	}
+	return &Guard{
+		allowlistPath: allowlistPath,
+		logPath:       logPath,
+		maxPerMinute:  maxPerMinute,
+		now:           time.Now,
+		tokens:        map[string]pending{},
+	}
+}
+
+// SetClock reemplaza el reloj (para tests).
+func (g *Guard) SetClock(now func() time.Time) { g.now = now }
+
+// Allowed informa si el JID está en la allowlist. El archivo se relee en
+// cada consulta porque se edita a mano. Si no se puede leer, nadie está
+// permitido.
+func (g *Guard) Allowed(jid string) (bool, error) {
+	f, err := os.Open(g.allowlistPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("no pude leer la allowlist: %w", err)
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
+		}
+		if n, ok := NormalizeRecipient(line); ok && n == jid {
+			return true, nil
+		}
+	}
+	return false, sc.Err()
+}
+
+// ValidateText rechaza textos vacíos o demasiado largos.
+func ValidateText(text string) error {
+	if strings.TrimSpace(text) == "" {
+		return errors.New("el texto está vacío")
+	}
+	if len(text) > MaxTextLen {
+		return fmt.Errorf("el texto supera los %d bytes", MaxTextLen)
+	}
+	return nil
+}
+
+// Authorize decide si se puede enviar text a jid (ya normalizado).
+//
+//   - Destinatario en la allowlist: autoriza.
+//   - confirm=true con un token emitido para ese mismo destinatario y texto:
+//     autoriza y quema el token.
+//   - Si no: no autoriza y devuelve un token nuevo para la vista previa.
+//
+// Cuando autoriza, consume un lugar del límite por minuto; si no hay
+// lugar devuelve ErrRateLimited (y el token no se quema).
+func (g *Guard) Authorize(jid, text string, confirm bool, token string) (Decision, error) {
+	if err := ValidateText(text); err != nil {
+		return Decision{}, err
+	}
+	allowed, err := g.Allowed(jid)
+	if err != nil {
+		return Decision{}, err
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	g.pruneLocked(now)
+
+	if allowed {
+		if err := g.takeSlotLocked(now); err != nil {
+			return Decision{}, err
+		}
+		return Decision{Send: true, Allowlisted: true}, nil
+	}
+
+	if confirm {
+		if token == "" {
+			return Decision{}, ErrMissingToken
+		}
+		p, ok := g.tokens[token]
+		want := bindingHash(jid, text)
+		if !ok || subtle.ConstantTimeCompare([]byte(p.binding), []byte(want)) != 1 {
+			return Decision{}, ErrBadToken
+		}
+		if err := g.takeSlotLocked(now); err != nil {
+			return Decision{}, err
+		}
+		delete(g.tokens, token)
+		return Decision{Send: true}, nil
+	}
+
+	tok, err := newToken()
+	if err != nil {
+		return Decision{}, err
+	}
+	if len(g.tokens) >= maxPendingTokens {
+		g.dropOldestLocked()
+	}
+	g.tokens[tok] = pending{binding: bindingHash(jid, text), expires: now.Add(TokenTTL)}
+	return Decision{Token: tok}, nil
+}
+
+func newToken() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func (g *Guard) pruneLocked(now time.Time) {
+	for k, p := range g.tokens {
+		if !now.Before(p.expires) {
+			delete(g.tokens, k)
+		}
+	}
+	cutoff := now.Add(-time.Minute)
+	i := 0
+	for i < len(g.sent) && !g.sent[i].After(cutoff) {
+		i++
+	}
+	g.sent = g.sent[i:]
+}
+
+func (g *Guard) dropOldestLocked() {
+	var oldest string
+	var at time.Time
+	for k, p := range g.tokens {
+		if oldest == "" || p.expires.Before(at) {
+			oldest, at = k, p.expires
+		}
+	}
+	delete(g.tokens, oldest)
+}
+
+func (g *Guard) takeSlotLocked(now time.Time) error {
+	if len(g.sent) >= g.maxPerMinute {
+		return ErrRateLimited
+	}
+	g.sent = append(g.sent, now)
+	return nil
+}
+
+type logEntry struct {
+	TS     string `json:"ts"`
+	To     string `json:"to"`
+	SHA256 string `json:"text_sha256"`
+	OK     bool   `json:"ok"`
+	MsgID  string `json:"message_id,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// LogSend agrega una línea JSON al log de envíos. Nunca guarda el texto,
+// solo su hash.
+func (g *Guard) LogSend(jid, text, msgID string, sendErr error) error {
+	e := logEntry{
+		TS:     g.now().UTC().Format(time.RFC3339),
+		To:     jid,
+		SHA256: HashText(text),
+		OK:     sendErr == nil,
+		MsgID:  msgID,
+	}
+	if sendErr != nil {
+		e.Error = sendErr.Error()
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(g.logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("no pude abrir el log de envíos: %w", err)
+	}
+	defer f.Close()
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		return err
+	}
+	return f.Sync()
+}
