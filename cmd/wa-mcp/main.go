@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/obsidis/whatsapp-mcp/internal/config"
+	"github.com/obsidis/whatsapp-mcp/internal/demo"
 	"github.com/obsidis/whatsapp-mcp/internal/guard"
 	"github.com/obsidis/whatsapp-mcp/internal/mcpserver"
 	"github.com/obsidis/whatsapp-mcp/internal/store"
@@ -29,8 +30,12 @@ Uso:
       Sincroniza mensajes y atiende el protocolo MCP por stdio.
       --read-only       no expone send_message
       --max-age-days N  solo deja leer los últimos N días (0: sin límite)
+  wa-mcp demo [--data-dir DIR] [--read-only] [--max-age-days N]
+      Atiende el protocolo MCP con chats inventados y envío simulado.
+      No se conecta a WhatsApp ni toca tus datos reales.
 
 Los datos viven en ~/.local/share/wa-mcp (carpeta 0700, archivos 0600).
+La demo usa ~/.local/share/wa-mcp-demo.
 `
 
 func main() {
@@ -44,6 +49,8 @@ func main() {
 		err = runLogin(os.Args[2:])
 	case "serve":
 		err = runServe(os.Args[2:])
+	case "demo":
+		err = runDemo(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Fprint(os.Stdout, usage)
 		return
@@ -195,6 +202,62 @@ func runServe(args []string) error {
 		}
 	}
 
+	srv := mcpserver.New(st, g, sender, mcpserver.Options{
+		ReadOnly: *readOnly,
+		MaxAge:   time.Duration(*maxAgeDays) * 24 * time.Hour,
+	})
+	if err := srv.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
+}
+
+// runDemo sirve MCP sobre una base de chats inventados. Nunca abre la
+// sesión de WhatsApp: el envío es simulado.
+func runDemo(args []string) error {
+	fs := flag.NewFlagSet("demo", flag.ExitOnError)
+	real, _ := config.DefaultDir()
+	dir := fs.String("data-dir", real+"-demo", "carpeta de datos de la demo")
+	readOnly := fs.Bool("read-only", false, "no exponer send_message")
+	maxAgeDays := fs.Int("max-age-days", 0, "solo leer los últimos N días (0: sin límite)")
+	fs.Parse(args)
+	if *maxAgeDays < 0 {
+		return errors.New("--max-age-days no puede ser negativo")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	paths, err := config.Prepare(*dir)
+	if err != nil {
+		return err
+	}
+	if paths.Dir == real {
+		return errors.New("la demo no puede usar la carpeta de datos real")
+	}
+	if fi, err := os.Stat(paths.SessionDB); err == nil && fi.Size() > 0 {
+		return fmt.Errorf("%s tiene una sesión de WhatsApp: la demo solo corre en una carpeta sin sesión", paths.Dir)
+	}
+	st, err := openStore(ctx, paths)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	switch err := demo.Seed(ctx, st, time.Now()); {
+	case err == nil:
+		fmt.Fprintln(os.Stderr, "wa-mcp: demo sembrada en", paths.Dir)
+	case errors.Is(err, demo.ErrNotEmpty):
+		// Ya estaba sembrada: se reutiliza.
+	default:
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "wa-mcp: MODO DEMO, chats inventados y envío simulado")
+
+	var sender mcpserver.Sender
+	if !*readOnly {
+		sender = &demo.Sender{Store: st}
+	}
+	g := guard.New(paths.Allowlist, paths.SendLog, guard.DefaultMaxPerMinute)
 	srv := mcpserver.New(st, g, sender, mcpserver.Options{
 		ReadOnly: *readOnly,
 		MaxAge:   time.Duration(*maxAgeDays) * 24 * time.Hour,
