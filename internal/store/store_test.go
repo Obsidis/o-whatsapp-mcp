@@ -1,0 +1,292 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+)
+
+func newStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+var t0 = time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+
+const (
+	juan    = "5491111111111@s.whatsapp.net"
+	ana     = "5491122222222@s.whatsapp.net"
+	familia = "120363000000000001@g.us"
+)
+
+func seed(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.UpsertContact(ctx, Contact{JID: juan, FullName: "Juan Pérez", PushName: "juancho", Phone: "5491111111111"}))
+	must(s.UpsertContact(ctx, Contact{JID: ana, PushName: "Ana", Phone: "5491122222222"}))
+	must(s.UpsertChat(ctx, Chat{JID: familia, Name: "Familia", IsGroup: true}))
+	must(s.UpsertMessages(ctx, []Message{
+		{ID: "m1", ChatJID: juan, SenderJID: juan, TS: t0, Text: "hola, ¿almorzamos mañana?", Kind: "text"},
+		{ID: "m2", ChatJID: juan, SenderJID: "me", FromMe: true, TS: t0.Add(time.Minute), Text: "dale, a las 13", Kind: "text"},
+		{ID: "m3", ChatJID: familia, SenderJID: ana, TS: t0.Add(2 * time.Minute), Text: "el cumpleaños es el sábado", Kind: "text"},
+		{ID: "m4", ChatJID: familia, SenderJID: juan, TS: t0.Add(3 * time.Minute), Text: "[imagen] la torta", Kind: "image"},
+	}))
+}
+
+func TestClampLimit(t *testing.T) {
+	for in, want := range map[int]int{-1: DefaultLimit, 0: DefaultLimit, 1: 1, 200: 200, 201: MaxLimit, 1 << 30: MaxLimit} {
+		if got := ClampLimit(in); got != want {
+			t.Errorf("ClampLimit(%d) = %d, esperaba %d", in, got, want)
+		}
+	}
+}
+
+func TestListChats(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+
+	chats, err := s.ListChats(ctx, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 2 || chats[0].JID != familia || chats[1].JID != juan {
+		t.Fatalf("orden inesperado: %+v", chats)
+	}
+	if !chats[0].IsGroup || chats[0].Name != "Familia" {
+		t.Errorf("grupo mal armado: %+v", chats[0])
+	}
+	if chats[1].Name != "Juan Pérez" {
+		t.Errorf("el chat directo debería tomar el nombre del contacto: %+v", chats[1])
+	}
+	if !chats[0].LastMsgAt.Equal(t0.Add(3 * time.Minute)) {
+		t.Errorf("last_msg_at = %v", chats[0].LastMsgAt)
+	}
+
+	chats, err = s.ListChats(ctx, "juan", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 1 || chats[0].JID != juan {
+		t.Fatalf("filtro por nombre: %+v", chats)
+	}
+}
+
+func TestLikeWildcardsAreLiteral(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+	for _, q := range []string{"%", "_", `\`} {
+		chats, err := s.ListChats(ctx, q, 10)
+		if err != nil {
+			t.Fatalf("%q: %v", q, err)
+		}
+		if len(chats) != 0 {
+			t.Errorf("%q no debería actuar como comodín: %+v", q, chats)
+		}
+	}
+}
+
+func TestGetMessagesOrderRangeAndLimit(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+
+	ms, err := s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 2 || ms[0].ID != "m1" || ms[1].ID != "m2" {
+		t.Fatalf("esperaba m1,m2 en orden cronológico: %+v", ms)
+	}
+	if ms[0].SenderName != "Juan Pérez" || ms[0].ChatName != "Juan Pérez" || ms[0].FromMe || !ms[1].FromMe {
+		t.Errorf("campos derivados mal: %+v", ms)
+	}
+
+	ms, _ = s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 1)
+	if len(ms) != 1 || ms[0].ID != "m2" {
+		t.Fatalf("limit=1 debe devolver el más reciente: %+v", ms)
+	}
+	ms, _ = s.GetMessages(ctx, familia, t0.Add(3*time.Minute), time.Time{}, 0)
+	if len(ms) != 1 || ms[0].ID != "m4" {
+		t.Fatalf("since: %+v", ms)
+	}
+	ms, _ = s.GetMessages(ctx, familia, time.Time{}, t0.Add(2*time.Minute), 0)
+	if len(ms) != 1 || ms[0].ID != "m3" {
+		t.Fatalf("until: %+v", ms)
+	}
+}
+
+func TestLimitIsCapped(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	var batch []Message
+	for i := 0; i < MaxLimit+50; i++ {
+		batch = append(batch, Message{ID: fmt.Sprintf("x%d", i), ChatJID: juan, SenderJID: juan,
+			TS: t0.Add(time.Duration(i) * time.Second), Text: "ping", Kind: "text"})
+	}
+	if err := s.UpsertMessages(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 100000)
+	if len(ms) != MaxLimit {
+		t.Errorf("GetMessages devolvió %d, tope %d", len(ms), MaxLimit)
+	}
+	ms, _ = s.SearchMessages(ctx, "ping", "", time.Time{}, 100000)
+	if len(ms) != MaxLimit {
+		t.Errorf("SearchMessages devolvió %d, tope %d", len(ms), MaxLimit)
+	}
+}
+
+func TestSearchMessages(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+
+	ms, err := s.SearchMessages(ctx, "cumpleanos", "", time.Time{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 || ms[0].ID != "m3" {
+		t.Fatalf("la búsqueda debe ignorar tildes: %+v", ms)
+	}
+	ms, _ = s.SearchMessages(ctx, "almorz", "", time.Time{}, 0)
+	if len(ms) != 1 || ms[0].ID != "m1" {
+		t.Fatalf("prefijo: %+v", ms)
+	}
+	ms, _ = s.SearchMessages(ctx, "torta", juan, time.Time{}, 0)
+	if len(ms) != 0 {
+		t.Fatalf("filtro por chat: %+v", ms)
+	}
+	ms, _ = s.SearchMessages(ctx, "la", "", t0.Add(3*time.Minute), 0)
+	if len(ms) != 1 || ms[0].ID != "m4" {
+		t.Fatalf("since: %+v", ms)
+	}
+	if _, err := s.SearchMessages(ctx, "   ", "", time.Time{}, 0); err == nil {
+		t.Error("búsqueda vacía debería fallar")
+	}
+}
+
+func TestHostileInputIsJustData(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+	hostile := []string{
+		`'; DROP TABLE messages; --`,
+		`" OR 1=1 --`,
+		`hola" OR "x`,
+		`NEAR(a b) AND NOT *`,
+		`text: ^hola`,
+		`(`, `"`, `*`, `-`,
+	}
+	for _, q := range hostile {
+		if _, err := s.SearchMessages(ctx, q, "", time.Time{}, 10); err != nil {
+			t.Errorf("SearchMessages(%q): %v", q, err)
+		}
+		if _, err := s.ListChats(ctx, q, 10); err != nil {
+			t.Errorf("ListChats(%q): %v", q, err)
+		}
+		if _, err := s.SearchContacts(ctx, q, 10); err != nil {
+			t.Errorf("SearchContacts(%q): %v", q, err)
+		}
+		if ms, err := s.GetMessages(ctx, q, time.Time{}, time.Time{}, 10); err != nil || len(ms) != 0 {
+			t.Errorf("GetMessages(%q): %v %v", q, ms, err)
+		}
+	}
+	ms, err := s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 10)
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("los datos deberían seguir intactos: %v %v", ms, err)
+	}
+}
+
+func TestUpsertEditAndDeleteKeepFTSInSync(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+
+	// Reinsertar el mismo id actualiza, no duplica.
+	if err := s.UpsertMessages(ctx, []Message{{ID: "m1", ChatJID: juan, SenderJID: juan, TS: t0, Text: "hola, ¿cenamos?", Kind: "text"}}); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 0)
+	if len(ms) != 2 || ms[0].Text != "hola, ¿cenamos?" {
+		t.Fatalf("upsert: %+v", ms)
+	}
+	if ms, _ := s.SearchMessages(ctx, "almorzamos", "", time.Time{}, 0); len(ms) != 0 {
+		t.Errorf("el texto viejo sigue en el índice: %+v", ms)
+	}
+	if ms, _ := s.SearchMessages(ctx, "cenamos", "", time.Time{}, 0); len(ms) != 1 {
+		t.Errorf("el texto nuevo no está en el índice: %+v", ms)
+	}
+
+	if err := s.UpdateMessageText(ctx, juan, "m1", "editado"); err != nil {
+		t.Fatal(err)
+	}
+	if ms, _ := s.SearchMessages(ctx, "editado", "", time.Time{}, 0); len(ms) != 1 {
+		t.Errorf("edición no indexada: %+v", ms)
+	}
+
+	if err := s.DeleteMessage(ctx, juan, "m1"); err != nil {
+		t.Fatal(err)
+	}
+	if ms, _ := s.SearchMessages(ctx, "editado", "", time.Time{}, 0); len(ms) != 0 {
+		t.Errorf("mensaje borrado sigue en el índice: %+v", ms)
+	}
+	ms, _ = s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 0)
+	if len(ms) != 1 || ms[0].ID != "m2" {
+		t.Errorf("borrado: %+v", ms)
+	}
+}
+
+func TestUpsertDoesNotClobberWithEmpty(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+	if err := s.UpsertChat(ctx, Chat{JID: familia}); err != nil {
+		t.Fatal(err)
+	}
+	c, ok, err := s.GetChat(ctx, familia)
+	if err != nil || !ok || c.Name != "Familia" || !c.IsGroup || c.LastMsgAt.IsZero() {
+		t.Fatalf("chat pisado: %+v %v %v", c, ok, err)
+	}
+	if err := s.UpsertContact(ctx, Contact{JID: juan, PushName: "JP"}); err != nil {
+		t.Fatal(err)
+	}
+	ct, ok, err := s.GetContact(ctx, juan)
+	if err != nil || !ok || ct.FullName != "Juan Pérez" || ct.PushName != "JP" || ct.Phone == "" {
+		t.Fatalf("contacto pisado: %+v %v %v", ct, ok, err)
+	}
+	if _, ok, _ := s.GetChat(ctx, "nadie@s.whatsapp.net"); ok {
+		t.Error("GetChat inventó un chat")
+	}
+}
+
+func TestSearchContacts(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+	for q, want := range map[string]string{"pérez": juan, "juancho": juan, "54911222": ana, "ana": ana} {
+		cs, err := s.SearchContacts(ctx, q, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cs) != 1 || cs[0].JID != want {
+			t.Errorf("SearchContacts(%q) = %+v", q, cs)
+		}
+	}
+	if _, err := s.SearchContacts(ctx, " ", 0); err == nil {
+		t.Error("búsqueda vacía debería fallar")
+	}
+}
