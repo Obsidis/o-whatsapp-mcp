@@ -250,8 +250,11 @@ func TestConvertRunsWithoutAShell(t *testing.T) {
 		t.Fatalf("%q %v", out, err)
 	}
 	// El archivo es privado mientras existe y la carpeta también.
-	out, err = convert(context.Background(), sh(`stat -c %a "$0"; stat -c %a "$(dirname "$0")"`), dir, ".jpg", []byte("x"), 5*time.Second)
-	if err != nil || strings.Fields(out)[0] != "600" || strings.Fields(out)[1] != "700" {
+	// find -perm es igual en Linux y macOS (stat no lo es).
+	out, err = convert(context.Background(), sh(`
+[ -n "$(find "$0" -perm 600)" ] && echo file-private
+[ -n "$(find "$(dirname "$0")" -maxdepth 0 -perm 700)" ] && echo dir-private`), dir, ".jpg", []byte("x"), 5*time.Second)
+	if err != nil || !strings.Contains(out, "file-private") || !strings.Contains(out, "dir-private") {
 		t.Fatalf("%q %v", out, err)
 	}
 	if _, err := convert(context.Background(), nil, dir, ".ogg", nil, time.Second); err == nil {
