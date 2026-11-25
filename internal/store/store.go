@@ -80,6 +80,14 @@ type MediaRef struct {
 	Seconds       uint32
 }
 
+// MediaResult es lo que pasó con un adjunto que se pidió convertir.
+type MediaResult struct {
+	MessageID string
+	Kind      string
+	Outcome   string // texto fijo, apto para mostrar
+	Converted bool
+}
+
 // MediaJob es un adjunto pendiente de convertir a texto.
 type MediaJob struct {
 	ChatJID  string
@@ -633,6 +641,63 @@ WHERE md.status = 'pending' AND md.chat_jid NOT IN (SELECT jid FROM blocked) AND
 	}
 	j.FileLength, j.Seconds = uint64(length), uint32(seconds)
 	return &j, nil
+}
+
+// PendingMedia devuelve los adjuntos pendientes de un chat, del más
+// reciente al más viejo. Con id no vacío, solo el de ese mensaje.
+func (s *Store) PendingMedia(ctx context.Context, chatJID, id string, kinds []string, notBefore time.Time, limit int) ([]MediaJob, error) {
+	if len(kinds) == 0 || s.Blocked(chatJID) {
+		return nil, nil
+	}
+	q := `SELECT md.chat_jid, md.id, md.attempts, md.kind, md.direct_path, md.media_key, md.file_sha256,
+  md.file_enc_sha256, md.file_length, md.mimetype, md.seconds
+FROM media md JOIN messages m ON m.chat_jid = md.chat_jid AND m.id = md.id
+WHERE md.status = 'pending' AND md.chat_jid = ? AND md.kind IN (?` + strings.Repeat(", ?", len(kinds)-1) + `)`
+	args := []any{chatJID}
+	for _, k := range kinds {
+		args = append(args, k)
+	}
+	if id != "" {
+		q += ` AND md.id = ?`
+		args = append(args, id)
+	}
+	if !notBefore.IsZero() {
+		q += ` AND m.ts >= ?`
+		args = append(args, notBefore.Unix())
+	}
+	q += ` ORDER BY m.ts DESC, m.rowid DESC LIMIT ?`
+	args = append(args, ClampLimit(limit))
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MediaJob
+	for rows.Next() {
+		var j MediaJob
+		var length, seconds int64
+		if err := rows.Scan(&j.ChatJID, &j.ID, &j.Attempts, &j.Kind, &j.DirectPath, &j.MediaKey, &j.FileSHA256,
+			&j.FileEncSHA256, &length, &j.Mimetype, &seconds); err != nil {
+			return nil, err
+		}
+		j.FileLength, j.Seconds = uint64(length), uint32(seconds)
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// GetMessage devuelve un mensaje por chat e id.
+func (s *Store) GetMessage(ctx context.Context, chatJID, id string) (Message, bool, error) {
+	rows, err := s.db.QueryContext(ctx,
+		messageSelect+` WHERE m.chat_jid = ? AND m.id = ? AND m.chat_jid NOT IN (SELECT jid FROM blocked)`, chatJID, id)
+	if err != nil {
+		return Message{}, false, err
+	}
+	ms, err := scanMessages(rows)
+	if err != nil || len(ms) == 0 {
+		return Message{}, false, err
+	}
+	return ms[0], true, nil
 }
 
 // clearMediaKeys borra los datos de descarga: una vez usado o descartado

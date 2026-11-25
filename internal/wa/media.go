@@ -103,29 +103,47 @@ func (w *mediaWorker) kinds() []string {
 	return k
 }
 
-// step procesa a lo sumo un adjunto. did=false: no había nada pendiente.
+// Resultados de procesar un adjunto.
+const (
+	OutcomeConverted = "converted"
+	OutcomeTooLarge  = "skipped: too large"
+	OutcomeTooLong   = "skipped: too long"
+	OutcomeExpired   = "skipped: no longer available on WhatsApp's servers"
+	OutcomeDownload  = "failed: download"
+	OutcomeConvert   = "failed: local conversion"
+	OutcomeOffline   = "not connected to WhatsApp"
+)
+
+// step procesa a lo sumo un adjunto. did=false: no había nada pendiente
+// o no hay conexión.
 func (w *mediaWorker) step(ctx context.Context) (did bool, err error) {
 	job, err := w.st.NextMedia(ctx, w.kinds(), w.now().Add(-w.cfg.MaxAge))
 	if err != nil || job == nil {
 		return false, err
 	}
+	outcome, err := w.process(ctx, job)
+	return outcome != OutcomeOffline, err
+}
+
+// process baja un adjunto, lo convierte a texto y guarda el resultado.
+func (w *mediaWorker) process(ctx context.Context, job *store.MediaJob) (outcome string, err error) {
 	if job.FileLength > w.cfg.MaxBytes {
-		return true, w.st.SkipMedia(ctx, job.ChatJID, job.ID, "too large")
+		return OutcomeTooLarge, w.st.SkipMedia(ctx, job.ChatJID, job.ID, "too large")
 	}
 	if job.Kind == "audio" && job.Seconds > w.cfg.MaxAudioSeconds {
-		return true, w.st.SkipMedia(ctx, job.ChatJID, job.ID, "too long")
+		return OutcomeTooLong, w.st.SkipMedia(ctx, job.ChatJID, job.ID, "too long")
 	}
 
 	data, err := w.download(ctx, job.MediaRef)
 	switch {
 	case errors.Is(err, errNotReady):
-		return false, nil
+		return OutcomeOffline, nil
 	case errors.Is(err, errMediaGone):
-		return true, w.st.SkipMedia(ctx, job.ChatJID, job.ID, "expired")
+		return OutcomeExpired, w.st.SkipMedia(ctx, job.ChatJID, job.ID, "expired")
 	case err != nil:
-		return true, w.fail(ctx, job, "download failed")
+		return OutcomeDownload, w.fail(ctx, job, "download failed")
 	case uint64(len(data)) > w.cfg.MaxBytes:
-		return true, w.st.SkipMedia(ctx, job.ChatJID, job.ID, "too large")
+		return OutcomeTooLarge, w.st.SkipMedia(ctx, job.ChatJID, job.ID, "too large")
 	}
 
 	cmd, ext, marker := w.cfg.AudioCmd, ".ogg", audioMarker
@@ -134,13 +152,55 @@ func (w *mediaWorker) step(ctx context.Context) (did bool, err error) {
 	}
 	out, err := convert(ctx, cmd, w.cfg.TmpDir, ext, data, w.cfg.Timeout)
 	if err != nil {
-		return true, w.fail(ctx, job, "local conversion failed")
+		return OutcomeConvert, w.fail(ctx, job, "local conversion failed")
 	}
 	text := strings.TrimSpace(strings.ToValidUTF8(out, ""))
 	if text == "" {
 		text = "(nothing recognized)"
 	}
-	return true, w.st.FinishMedia(ctx, job.ChatJID, job.ID, marker, clip(text, maxTextBytes))
+	return OutcomeConverted, w.st.FinishMedia(ctx, job.ChatJID, job.ID, marker, clip(text, maxTextBytes))
+}
+
+// MediaConverter convierte adjuntos a texto solo cuando se le pide.
+type MediaConverter struct {
+	c   *Client
+	cfg MediaConfig
+}
+
+// NewMediaConverter devuelve nil si no hay ningún comando configurado.
+func (c *Client) NewMediaConverter(cfg MediaConfig) *MediaConverter {
+	if !cfg.Enabled() {
+		return nil
+	}
+	return &MediaConverter{c: c, cfg: cfg.withDefaults()}
+}
+
+// ConvertChat convierte, a pedido, los adjuntos pendientes más recientes
+// de un chat (o uno puntual si messageID no está vacío). Hace el trabajo
+// en el momento y devuelve qué pasó con cada uno.
+func (m *MediaConverter) ConvertChat(ctx context.Context, chatJID, messageID string, notBefore time.Time, limit int) ([]store.MediaResult, error) {
+	w := &mediaWorker{st: m.c.st, cfg: m.cfg, download: m.c.downloadMedia, log: m.c.log, now: time.Now}
+	return w.convertChat(ctx, chatJID, messageID, notBefore, limit)
+}
+
+func (w *mediaWorker) convertChat(ctx context.Context, chatJID, messageID string, notBefore time.Time, limit int) ([]store.MediaResult, error) {
+	jobs, err := w.st.PendingMedia(ctx, chatJID, messageID, w.kinds(), notBefore, limit)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.MediaResult
+	for i := range jobs {
+		outcome, err := w.process(ctx, &jobs[i])
+		if err != nil {
+			return out, err
+		}
+		out = append(out, store.MediaResult{MessageID: jobs[i].ID, Kind: jobs[i].Kind, Outcome: outcome,
+			Converted: outcome == OutcomeConverted})
+		if outcome == OutcomeOffline {
+			break
+		}
+	}
+	return out, nil
 }
 
 // fail anota el intento. El motivo es siempre un texto fijo: ni la salida

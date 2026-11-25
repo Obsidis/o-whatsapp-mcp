@@ -35,13 +35,16 @@ Usage:
       --read-only               do not expose send_message at all
       --max-age-days N          only expose chats and messages from the last N days (0: no limit)
       --max-sends-per-minute N  send rate limit (default 5)
-      --transcribe-cmd CMD      turn voice notes into text with this local program (off by default)
-      --describe-image-cmd CMD  turn images into text with this local program (off by default)
-      --media-max-age-days N    only convert attachments from the last N days (default 14)
+      --transcribe-cmd CMD      local program that turns a voice note into text
+      --describe-image-cmd CMD  local program that turns an image into text
+      Setting either one adds the "transcribe" tool. Nothing is downloaded or
+      converted until that tool is called for a chat.
       CMD is a program plus fixed arguments. It gets the file path as its last
       argument and must print the text on stdout. No shell is involved: for
       anything complex, point it at a script. The file is deleted afterwards
       and only the text is stored.
+      --convert-automatically   also convert new attachments in the background (off by default)
+      --media-max-age-days N    with --convert-automatically, only the last N days (default 14)
 
   wa-mcp demo [--data-dir DIR] [--read-only] [--max-age-days N]
       Serves MCP over made-up chats with simulated sending.
@@ -206,7 +209,8 @@ func runServe(args []string) error {
 	rf := addReadFlags(fs)
 	transcribeCmd := fs.String("transcribe-cmd", "", "local program that turns a voice note into text")
 	describeCmd := fs.String("describe-image-cmd", "", "local program that turns an image into text")
-	mediaDays := fs.Int("media-max-age-days", 14, "only convert attachments from the last N days")
+	mediaDays := fs.Int("media-max-age-days", 14, "with --convert-automatically, only the last N days")
+	autoConvert := fs.Bool("convert-automatically", false, "also convert new attachments in the background")
 	fs.Parse(args)
 	if *maxSends < 1 {
 		return errors.New("--max-sends-per-minute must be at least 1")
@@ -279,7 +283,15 @@ func runServe(args []string) error {
 			}
 			if media.Enabled() {
 				media.TmpDir = filepath.Join(paths.Dir, "tmp")
-				go client.RunMedia(ctx, media)
+				// A pedido: la herramienta transcribe. Nada se baja ni se
+				// convierte hasta que se la llama.
+				if conv := client.NewMediaConverter(media); conv != nil {
+					opts.Media = conv
+				}
+				// En segundo plano solo si se pidió de forma explícita.
+				if *autoConvert {
+					go client.RunMedia(ctx, media)
+				}
 			}
 		}
 	}
