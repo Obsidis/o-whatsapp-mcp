@@ -7,8 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,6 +35,13 @@ Usage:
       --read-only               do not expose send_message at all
       --max-age-days N          only expose chats and messages from the last N days (0: no limit)
       --max-sends-per-minute N  send rate limit (default 5)
+      --transcribe-cmd CMD      turn voice notes into text with this local program (off by default)
+      --describe-image-cmd CMD  turn images into text with this local program (off by default)
+      --media-max-age-days N    only convert attachments from the last N days (default 14)
+      CMD is a program plus fixed arguments. It gets the file path as its last
+      argument and must print the text on stdout. No shell is involved: for
+      anything complex, point it at a script. The file is deleted afterwards
+      and only the text is stored.
 
   wa-mcp demo [--data-dir DIR] [--read-only] [--max-age-days N]
       Serves MCP over made-up chats with simulated sending.
@@ -195,13 +204,33 @@ func runServe(args []string) error {
 	dir := dataDirFlag(fs)
 	maxSends := fs.Int("max-sends-per-minute", guard.DefaultMaxPerMinute, "send rate limit")
 	rf := addReadFlags(fs)
+	transcribeCmd := fs.String("transcribe-cmd", "", "local program that turns a voice note into text")
+	describeCmd := fs.String("describe-image-cmd", "", "local program that turns an image into text")
+	mediaDays := fs.Int("media-max-age-days", 14, "only convert attachments from the last N days")
 	fs.Parse(args)
 	if *maxSends < 1 {
 		return errors.New("--max-sends-per-minute must be at least 1")
 	}
+	if *mediaDays < 1 || *mediaDays > maxAgeDaysCap {
+		return fmt.Errorf("--media-max-age-days must be between 1 and %d", maxAgeDaysCap)
+	}
 	opts, err := rf.options()
 	if err != nil {
 		return err
+	}
+	// Sin shell: el valor se parte por espacios en programa y argumentos.
+	media := wa.MediaConfig{
+		AudioCmd: strings.Fields(*transcribeCmd),
+		ImageCmd: strings.Fields(*describeCmd),
+		MaxAge:   time.Duration(*mediaDays) * 24 * time.Hour,
+	}
+	for _, argv := range [][]string{media.AudioCmd, media.ImageCmd} {
+		if len(argv) == 0 {
+			continue
+		}
+		if _, err := exec.LookPath(argv[0]); err != nil {
+			return fmt.Errorf("cannot find the program %q: %w", argv[0], err)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -247,6 +276,10 @@ func runServe(args []string) error {
 			}
 			if !opts.ReadOnly {
 				sender = client
+			}
+			if media.Enabled() {
+				media.TmpDir = filepath.Join(paths.Dir, "tmp")
+				go client.RunMedia(ctx, media)
 			}
 		}
 	}

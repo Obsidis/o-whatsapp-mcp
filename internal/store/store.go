@@ -62,6 +62,30 @@ type Message struct {
 	TS         time.Time
 	Text       string
 	Kind       string
+	// Media, si no es nil, deja anotado cómo bajar el adjunto para
+	// convertirlo a texto en esta máquina. Solo escritura.
+	Media *MediaRef
+}
+
+// MediaRef son los datos que hacen falta para bajar y descifrar un
+// adjunto de WhatsApp. Se borran de la base apenas se usan.
+type MediaRef struct {
+	Kind          string // "audio" o "image"
+	DirectPath    string
+	MediaKey      []byte
+	FileSHA256    []byte
+	FileEncSHA256 []byte
+	FileLength    uint64
+	Mimetype      string
+	Seconds       uint32
+}
+
+// MediaJob es un adjunto pendiente de convertir a texto.
+type MediaJob struct {
+	ChatJID  string
+	ID       string
+	Attempts int
+	MediaRef
 }
 
 type Store struct {
@@ -150,6 +174,24 @@ CREATE TABLE IF NOT EXISTS dismissed (
   chat_jid  TEXT PRIMARY KEY,
   until_ts  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS media (
+  chat_jid         TEXT NOT NULL,
+  id               TEXT NOT NULL,
+  kind             TEXT NOT NULL,
+  direct_path      TEXT NOT NULL DEFAULT '',
+  media_key        BLOB,
+  file_sha256      BLOB,
+  file_enc_sha256  BLOB,
+  file_length      INTEGER NOT NULL DEFAULT 0,
+  mimetype         TEXT NOT NULL DEFAULT '',
+  seconds          INTEGER NOT NULL DEFAULT 0,
+  status           TEXT NOT NULL DEFAULT 'pending',
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  error            TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (chat_jid, id),
+  FOREIGN KEY (chat_jid, id) REFERENCES messages(chat_jid, id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_media_status ON media(status, kind);
 CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_jid, ts);
 CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(ts);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
@@ -211,6 +253,8 @@ func (s *Store) SetBlocklist(ctx context.Context, jids []string) error {
 	}
 	var purged int64
 	for _, q := range []string{
+		// Explícito, sin depender de que las claves foráneas estén activas.
+		`DELETE FROM media WHERE chat_jid IN (SELECT jid FROM blocked)`,
 		`DELETE FROM messages WHERE chat_jid IN (SELECT jid FROM blocked)`,
 		`DELETE FROM chats WHERE jid IN (SELECT jid FROM blocked)`,
 		`DELETE FROM contacts WHERE jid IN (SELECT jid FROM blocked)`,
@@ -337,9 +381,25 @@ func (s *Store) UpsertMessages(ctx context.Context, msgs []Message) error {
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO messages (id, chat_jid, sender_jid, from_me, ts, text, kind) VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(chat_jid, id) DO UPDATE SET text = excluded.text, kind = excluded.kind
-  WHERE messages.sender_jid = excluded.sender_jid AND messages.from_me = excluded.from_me`,
+  WHERE messages.sender_jid = excluded.sender_jid AND messages.from_me = excluded.from_me
+    AND NOT EXISTS (SELECT 1 FROM media md
+                    WHERE md.chat_jid = messages.chat_jid AND md.id = messages.id AND md.status = 'done')`,
 			m.ID, m.ChatJID, m.SenderJID, m.FromMe, unix(m.TS), m.Text, m.Kind); err != nil {
 			return err
+		}
+		if r := m.Media; r != nil && r.DirectPath != "" && len(r.MediaKey) > 0 {
+			// Solo si el mensaje guardado es de este mismo remitente: nadie
+			// puede colgarle un adjunto a un mensaje ajeno repitiendo su id.
+			if _, err := tx.ExecContext(ctx, `
+INSERT INTO media (chat_jid, id, kind, direct_path, media_key, file_sha256, file_enc_sha256, file_length, mimetype, seconds)
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+WHERE EXISTS (SELECT 1 FROM messages WHERE chat_jid = ? AND id = ? AND sender_jid = ? AND from_me = ?)
+ON CONFLICT(chat_jid, id) DO NOTHING`,
+				m.ChatJID, m.ID, r.Kind, r.DirectPath, r.MediaKey, r.FileSHA256, r.FileEncSHA256,
+				int64(r.FileLength), r.Mimetype, int64(r.Seconds),
+				m.ChatJID, m.ID, m.SenderJID, m.FromMe); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -356,10 +416,24 @@ func (s *Store) UpdateMessageText(ctx context.Context, chatJID, id, senderJID, t
 
 // DeleteMessage borra un mensaje que su autor (senderJID) eliminó.
 func (s *Store) DeleteMessage(ctx context.Context, chatJID, id, senderJID string) error {
-	_, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// El adjunto pendiente se va con el mensaje, con la misma condición de autor.
+	if _, err := tx.ExecContext(ctx, `
+DELETE FROM media WHERE chat_jid = ? AND id = ?
+  AND EXISTS (SELECT 1 FROM messages WHERE chat_jid = ? AND id = ? AND sender_jid = ?)`,
+		chatJID, id, chatJID, id, senderJID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND sender_jid = ?`,
-		chatJID, id, senderJID)
-	return err
+		chatJID, id, senderJID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // chatNameExpr es el nombre visible de un chat: el propio o el del contacto.
@@ -514,6 +588,125 @@ WHERE c.jid NOT IN (SELECT jid FROM blocked)
 		}
 		p.Chat.LastMsgAt, p.WaitingSince, p.LastAt = fromUnix(last), fromUnix(first), fromUnix(lastPending)
 		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// Estados de un adjunto en la tabla media.
+const (
+	MediaPending = "pending"
+	MediaDone    = "done"
+	MediaFailed  = "failed"
+	MediaSkipped = "skipped"
+)
+
+// NextMedia devuelve el próximo adjunto pendiente de los tipos pedidos,
+// o nil si no hay. Primero los que tienen menos intentos y, entre esos,
+// los más recientes. Ignora mensajes anteriores a notBefore.
+func (s *Store) NextMedia(ctx context.Context, kinds []string, notBefore time.Time) (*MediaJob, error) {
+	if len(kinds) == 0 {
+		return nil, nil
+	}
+	q := `SELECT md.chat_jid, md.id, md.attempts, md.kind, md.direct_path, md.media_key, md.file_sha256,
+  md.file_enc_sha256, md.file_length, md.mimetype, md.seconds
+FROM media md JOIN messages m ON m.chat_jid = md.chat_jid AND m.id = md.id
+WHERE md.status = 'pending' AND md.chat_jid NOT IN (SELECT jid FROM blocked) AND md.kind IN (?` +
+		strings.Repeat(", ?", len(kinds)-1) + `)`
+	args := make([]any, 0, len(kinds)+1)
+	for _, k := range kinds {
+		args = append(args, k)
+	}
+	if !notBefore.IsZero() {
+		q += ` AND m.ts >= ?`
+		args = append(args, notBefore.Unix())
+	}
+	q += ` ORDER BY md.attempts ASC, m.ts DESC LIMIT 1`
+	var j MediaJob
+	var length, seconds int64
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&j.ChatJID, &j.ID, &j.Attempts, &j.Kind, &j.DirectPath,
+		&j.MediaKey, &j.FileSHA256, &j.FileEncSHA256, &length, &j.Mimetype, &seconds)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	j.FileLength, j.Seconds = uint64(length), uint32(seconds)
+	return &j, nil
+}
+
+// clearMediaKeys borra los datos de descarga: una vez usado o descartado
+// el adjunto, no queda en la base nada que permita volver a bajarlo.
+const clearMediaKeys = `direct_path = '', media_key = NULL, file_sha256 = NULL, file_enc_sha256 = NULL`
+
+// FinishMedia agrega al mensaje el texto obtenido del adjunto (en una
+// línea aparte, con su marca) y da el adjunto por terminado.
+func (s *Store) FinishMedia(ctx context.Context, chatJID, id, marker, result string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE media SET status = 'done', error = '', `+clearMediaKeys+` WHERE chat_jid = ? AND id = ? AND status = 'pending'`,
+		chatJID, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil // ya no estaba pendiente (por ejemplo, el mensaje se borró)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE messages SET text = text || char(10) || ? || ' ' || ? WHERE chat_jid = ? AND id = ?`,
+		marker, result, chatJID, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// FailMedia anota un intento fallido. Al llegar a maxAttempts el adjunto
+// queda como fallido y se borran sus datos de descarga. final=true si
+// eso pasó.
+func (s *Store) FailMedia(ctx context.Context, chatJID, id, reason string, maxAttempts int) (final bool, err error) {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE media SET attempts = attempts + 1, error = ? WHERE chat_jid = ? AND id = ? AND status = 'pending'`,
+		reason, chatJID, id); err != nil {
+		return false, err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE media SET status = 'failed', `+clearMediaKeys+` WHERE chat_jid = ? AND id = ? AND status = 'pending' AND attempts >= ?`,
+		chatJID, id, maxAttempts)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// SkipMedia descarta un adjunto que no se va a convertir (demasiado
+// grande, ya no está en los servidores) y borra sus datos de descarga.
+func (s *Store) SkipMedia(ctx context.Context, chatJID, id, reason string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE media SET status = 'skipped', error = ?, `+clearMediaKeys+` WHERE chat_jid = ? AND id = ? AND status = 'pending'`,
+		reason, chatJID, id)
+	return err
+}
+
+// MediaCounts cuenta adjuntos por estado, para diagnóstico.
+func (s *Store) MediaCounts(ctx context.Context) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT status, COUNT(*) FROM media GROUP BY status`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var st string
+		var n int
+		if err := rows.Scan(&st, &n); err != nil {
+			return nil, err
+		}
+		out[st] = n
 	}
 	return out, rows.Err()
 }

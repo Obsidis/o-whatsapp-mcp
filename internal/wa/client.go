@@ -428,11 +428,19 @@ func (c *Client) convert(ctx context.Context, evt *events.Message) (store.Messag
 	}
 	// Lo que el remitente marcó para ver una vez o para que desaparezca
 	// no se guarda: queda solo la constancia de que hubo un mensaje.
+	var media *store.MediaRef
 	switch {
 	case evt.IsViewOnce:
 		text, kind = "[view-once message, content not stored]", "other"
 	case evt.IsEphemeral:
 		text, kind = "[disappearing message, content not stored]", "other"
+	default:
+		// Solo para mensajes comunes: de uno de ver una vez o temporal
+		// tampoco se guarda cómo bajar el adjunto.
+		if r := mediaRef(evt.Message); r != nil && r.DirectPath != "" && len(r.DirectPath) <= maxDirectPath &&
+			len(r.MediaKey) == mediaKeyLen {
+			media = r
+		}
 	}
 	chat, sender, ok := c.resolve(ctx, evt.Info)
 	if !ok {
@@ -440,7 +448,7 @@ func (c *Client) convert(ctx context.Context, evt *events.Message) (store.Messag
 	}
 	return store.Message{
 		ID: evt.Info.ID, ChatJID: chat, SenderJID: sender, FromMe: evt.Info.IsFromMe,
-		TS: evt.Info.Timestamp, Text: text, Kind: kind,
+		TS: evt.Info.Timestamp, Text: text, Kind: kind, Media: media,
 	}, true
 }
 
