@@ -448,6 +448,70 @@ func (s *Store) GetChat(ctx context.Context, jid string) (Chat, bool, error) {
 	return cs[0], true, nil
 }
 
+// Pending es un chat donde lo último lo escribió otra persona y el
+// usuario todavía no contestó.
+type Pending struct {
+	Chat Chat
+	// Unanswered cuenta los mensajes recibidos después del último mensaje
+	// del usuario en ese chat.
+	Unanswered int
+	// WaitingSince es la hora del primero de esos mensajes.
+	WaitingSince time.Time
+	// LastAt es la hora del más reciente.
+	LastAt time.Time
+	// RepliedBefore indica si el usuario escribió alguna vez en ese chat.
+	// En false suele ser un desconocido.
+	RepliedBefore bool
+}
+
+// PendingReplies lista los chats que esperan respuesta: aquellos donde
+// hay mensajes de otros posteriores al último mensaje del usuario. Solo
+// entran los que recibieron algo desde since. Más recientes primero.
+func (s *Store) PendingReplies(ctx context.Context, since time.Time, includeGroups bool, limit int) ([]Pending, error) {
+	q := `WITH last_mine AS (
+  SELECT chat_jid, MAX(ts) AS ts FROM messages WHERE from_me = 1 GROUP BY chat_jid
+), pend AS (
+  SELECT m.chat_jid, COUNT(*) AS n, MIN(m.ts) AS first_ts, MAX(m.ts) AS last_ts
+  FROM messages m LEFT JOIN last_mine lm ON lm.chat_jid = m.chat_jid
+  WHERE m.from_me = 0 AND (lm.ts IS NULL OR m.ts > lm.ts)
+  GROUP BY m.chat_jid
+)
+SELECT c.jid, ` + chatNameExpr + `, ` + chatNameSourceExpr + `, c.is_group, c.last_msg_at,
+  p.n, p.first_ts, p.last_ts, lm.ts IS NOT NULL
+FROM pend p
+JOIN chats c ON c.jid = p.chat_jid
+LEFT JOIN contacts ct ON ct.jid = c.jid
+LEFT JOIN last_mine lm ON lm.chat_jid = c.jid
+WHERE c.jid NOT IN (SELECT jid FROM blocked)`
+	var args []any
+	if !since.IsZero() {
+		q += ` AND p.last_ts >= ?`
+		args = append(args, since.Unix())
+	}
+	if !includeGroups {
+		q += ` AND c.is_group = 0`
+	}
+	q += ` ORDER BY p.last_ts DESC, c.jid LIMIT ?`
+	args = append(args, ClampLimit(limit))
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Pending
+	for rows.Next() {
+		var p Pending
+		var last, first, lastPending int64
+		if err := rows.Scan(&p.Chat.JID, &p.Chat.Name, &p.Chat.NameSource, &p.Chat.IsGroup, &last,
+			&p.Unanswered, &first, &lastPending, &p.RepliedBefore); err != nil {
+			return nil, err
+		}
+		p.Chat.LastMsgAt, p.WaitingSince, p.LastAt = fromUnix(last), fromUnix(first), fromUnix(lastPending)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 const messageSelect = `SELECT m.id, m.chat_jid, ` + chatNameExpr + `, m.sender_jid,
   COALESCE(sc.full_name, ''), COALESCE(sc.push_name, ''), m.from_me, m.ts, m.text, m.kind
 FROM messages m

@@ -67,6 +67,8 @@ func Seed(ctx context.Context, st *store.Store, now time.Time) error {
 		{Landlord, Landlord, 3*day + 175, "document", "[document] lease-renewal-2027.pdf"},
 		{Mom, Mom, day + 300, "text", "Did you book the flights for December yet?"},
 		{Mom, Me, day + 280, "text", "Not yet, looking at the 20th."},
+		{Sofia, Sofia, 2*day + 60, "text", "Can you take the trash out tonight? I'm back late."},
+		{Sofia, Me, 2*day + 50, "text", "Sure, no problem."},
 		{Climbing, Dani, day + 90, "text", "Gym or outdoors this Saturday?"},
 		{Climbing, Sofia, day + 85, "text", "Outdoors if it doesn't rain."},
 

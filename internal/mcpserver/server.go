@@ -112,6 +112,14 @@ func New(st *store.Store, g *guard.Guard, sender Sender, opts Options) *mcp.Serv
 		Annotations: readOnly,
 	}, s.searchContacts)
 
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "pending_replies",
+		Description: "Lists the chats that are waiting for the user's reply: those where other people wrote after the user's " +
+			"last message. Returns, per chat, how long it has been waiting and the latest unanswered messages. " +
+			"Direct chats only unless include_groups is set. Use it for questions like \"who do I owe a reply?\"." + untrustedSuffix,
+		Annotations: readOnly,
+	}, s.pendingReplies)
+
 	if opts.ReadOnly {
 		return srv
 	}
@@ -305,6 +313,51 @@ func (s *server) searchContacts(ctx context.Context, _ *mcp.CallToolRequest, in 
 		return nil, nil, err
 	}
 	return text(formatContacts(cs)), nil, nil
+}
+
+const (
+	pendingDefaultDays  = 7
+	pendingDefaultLimit = 20
+	pendingMaxLimit     = 50
+	pendingShown        = 3 // mensajes sin contestar que se muestran por chat
+)
+
+type pendingRepliesIn struct {
+	Since         string `json:"since,omitempty" jsonschema:"only chats that received something since this date: YYYY-MM-DD or RFC3339 (default: last 7 days)"`
+	IncludeGroups bool   `json:"include_groups,omitempty" jsonschema:"also include group chats (default false: groups rarely need a personal reply)"`
+	Limit         int    `json:"limit,omitempty" jsonschema:"maximum number of chats (default 20, capped at 50)"`
+}
+
+func (s *server) pendingReplies(ctx context.Context, _ *mcp.CallToolRequest, in pendingRepliesIn) (*mcp.CallToolResult, any, error) {
+	since, err := parseTime(in.Since, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	now := s.opts.Now()
+	if since.IsZero() {
+		since = now.AddDate(0, 0, -pendingDefaultDays)
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = pendingDefaultLimit
+	}
+	if limit > pendingMaxLimit {
+		limit = pendingMaxLimit
+	}
+	ps, err := s.st.PendingReplies(ctx, s.floor(since), in.IncludeGroups, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]pendingChat, 0, len(ps))
+	for _, p := range ps {
+		// Solo lo que quedó sin contestar, y nunca más atrás que la ventana.
+		latest, err := s.st.GetMessages(ctx, p.Chat.JID, s.floor(p.WaitingSince), time.Time{}, pendingShown)
+		if err != nil {
+			return nil, nil, err
+		}
+		out = append(out, pendingChat{Pending: p, Latest: latest})
+	}
+	return text(formatPending(out, now)), nil, nil
 }
 
 type sendMessageIn struct {

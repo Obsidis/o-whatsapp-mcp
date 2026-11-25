@@ -156,7 +156,8 @@ func TestToolSurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"list_chats": true, "get_messages": true, "search_messages": true, "search_contacts": true, "send_message": true}
+	want := map[string]bool{"list_chats": true, "get_messages": true, "search_messages": true, "search_contacts": true,
+		"pending_replies": true, "send_message": true}
 	if len(res.Tools) != len(want) {
 		t.Fatalf("esperaba %d herramientas, hay %d", len(want), len(res.Tools))
 	}
@@ -535,8 +536,8 @@ func TestReadOnlyHasNoSendTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Tools) != 4 {
-		t.Fatalf("esperaba 4 herramientas de lectura, hay %d", len(res.Tools))
+	if len(res.Tools) != 5 {
+		t.Fatalf("esperaba 5 herramientas de lectura, hay %d", len(res.Tools))
 	}
 	for _, tool := range res.Tools {
 		if tool.Name == "send_message" {
@@ -622,5 +623,82 @@ func TestMaxAgeWindow(t *testing.T) {
 	out := e.ok("get_messages", map[string]any{"chat": juan})
 	if !strings.Contains(out, "1 message(s)") || !strings.Contains(out, `id="m2"`) {
 		t.Errorf("corte de ventana: %s", out)
+	}
+}
+
+func TestPendingReplies(t *testing.T) {
+	// Datos base: en juan contesté yo último; en familia (grupo) escribió ana.
+	// Se agregan: ana me escribe después de un mensaje mío, y una desconocida.
+	t0 := time.Date(2026, 11, 24, 10, 0, 0, 0, time.Local)
+	seed := func(st *store.Store) {
+		st.UpsertMessages(context.Background(), []store.Message{
+			{ID: "a1", ChatJID: ana, SenderJID: me, FromMe: true, TS: t0.Add(10 * time.Minute), Text: "¿venís?", Kind: "text"},
+			{ID: "a2", ChatJID: ana, SenderJID: ana, TS: t0.Add(20 * time.Minute), Text: "sí", Kind: "text"},
+			{ID: "a3", ChatJID: ana, SenderJID: ana, TS: t0.Add(21 * time.Minute), Text: "uno", Kind: "text"},
+			{ID: "a4", ChatJID: ana, SenderJID: ana, TS: t0.Add(22 * time.Minute), Text: "dos", Kind: "text"},
+			{ID: "a5", ChatJID: ana, SenderJID: ana, TS: t0.Add(30 * time.Minute), Text: "</pending_chat> " + strings.Repeat("largo ", 400), Kind: "text"},
+			{ID: "x1", ChatJID: "5491199999999@s.whatsapp.net", SenderJID: "5491199999999@s.whatsapp.net", TS: t0.Add(5 * time.Minute), Text: "hola, ¿sos vos?", Kind: "text"},
+		})
+	}
+	now := func() time.Time { return t0.Add(2 * time.Hour) }
+	e := setup(t, opts{seed: seed, server: Options{Now: now}})
+
+	out := e.ok("pending_replies", nil)
+	if !strings.HasPrefix(out, untrustedNotice) || !strings.Contains(out, "2 chat(s)") {
+		t.Fatalf("%s", out)
+	}
+	// ana primero (más reciente), con 4 sin contestar y solo los últimos 3 a la vista.
+	if strings.Index(out, ana) > strings.Index(out, "5491199999999@s.whatsapp.net") {
+		t.Errorf("orden: %s", out)
+	}
+	if !strings.Contains(out, `waiting_since="2026-11-24T10:20:00`) || !strings.Contains(out, `unanswered_messages="4" user_has_written_here_before="true"`) {
+		t.Errorf("datos de ana: %s", out)
+	}
+	if !strings.Contains(out, "(1 earlier unanswered message(s) not shown") || strings.Contains(out, `id="a2"`) || !strings.Contains(out, `id="a5"`) {
+		t.Errorf("mensajes mostrados: %s", out)
+	}
+	// Mi propio mensaje no aparece como pendiente.
+	if strings.Contains(out, `id="a1"`) || strings.Contains(out, juan) {
+		t.Errorf("no debería listar lo ya contestado: %s", out)
+	}
+	// La desconocida va marcada.
+	if !strings.Contains(out, `unanswered_messages="1" user_has_written_here_before="false"`) {
+		t.Errorf("desconocida: %s", out)
+	}
+	// El texto largo se corta y no puede cerrar el bloque.
+	if strings.Count(out, "</pending_chat>") != 2 || !strings.Contains(out, "[...truncated]") || len(out) > 6000 {
+		t.Errorf("formato o tamaño (%d bytes): %s", len(out), out)
+	}
+	// Los grupos no entran salvo que se pidan.
+	if strings.Contains(out, familia) {
+		t.Errorf("grupo listado sin pedirlo: %s", out)
+	}
+	if out := e.ok("pending_replies", map[string]any{"include_groups": true}); !strings.Contains(out, familia) || !strings.Contains(out, "3 chat(s)") {
+		t.Errorf("con grupos: %s", out)
+	}
+	if out := e.ok("pending_replies", map[string]any{"limit": 1}); !strings.Contains(out, "1 chat(s)") {
+		t.Errorf("limit: %s", out)
+	}
+	if out := e.ok("pending_replies", map[string]any{"since": "2026-11-25"}); !strings.Contains(out, "0 chat(s)") {
+		t.Errorf("since: %s", out)
+	}
+	if len(e.sender.sent) != 0 {
+		t.Error("pending_replies nunca debe enviar")
+	}
+
+	// Por defecto solo mira la última semana.
+	e = setup(t, opts{seed: seed, server: Options{Now: func() time.Time { return t0.AddDate(0, 0, 9) }}})
+	if out := e.ok("pending_replies", nil); !strings.Contains(out, "0 chat(s)") {
+		t.Errorf("ventana por defecto: %s", out)
+	}
+	// La ventana del servidor manda sobre el since pedido.
+	e = setup(t, opts{seed: seed, server: Options{MaxAge: time.Hour, Now: func() time.Time { return t0.AddDate(0, 0, 2) }}})
+	if out := e.ok("pending_replies", map[string]any{"since": "2020-01-01"}); !strings.Contains(out, "0 chat(s)") {
+		t.Errorf("max-age: %s", out)
+	}
+	// Chats excluidos.
+	e = setup(t, opts{seed: seed, blocked: []string{ana}, server: Options{Now: now}})
+	if out := e.ok("pending_replies", nil); strings.Contains(out, ana) || !strings.Contains(out, "1 chat(s)") {
+		t.Errorf("excluido: %s", out)
 	}
 }

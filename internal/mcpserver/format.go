@@ -134,6 +134,49 @@ func formatMessages(ms []store.Message) string {
 	return b.String()
 }
 
+// maxPendingTextBytes acota cada mensaje en la vista de pendientes: es
+// un resumen, el texto completo se pide con get_messages.
+const maxPendingTextBytes = 600
+
+func clipText(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + " [...truncated]"
+}
+
+type pendingChat struct {
+	store.Pending
+	Latest []store.Message // los últimos mensajes sin contestar, en orden
+}
+
+func formatPending(ps []pendingChat, now time.Time) string {
+	var b strings.Builder
+	b.WriteString(untrustedNotice)
+	fmt.Fprintf(&b, "\n\n%d chat(s) where the last message is not from the user. Current time: %s.\n", len(ps), fmtTime(now))
+	b.WriteString("This is a heuristic: a chat counts as answered only when the user sent a message after it. " +
+		"Reactions, calls and replies given elsewhere are not seen, and some messages need no reply.\n\n")
+	for _, p := range ps {
+		fmt.Fprintf(&b, `<pending_chat waiting_since="%s" last_message_at="%s" unanswered_messages="%d" user_has_written_here_before="%t">`+"\n",
+			fmtTime(p.WaitingSince), fmtTime(p.LastAt), p.Unanswered, p.RepliedBefore)
+		b.WriteString(chatTag(p.Chat))
+		b.WriteByte('\n')
+		if hidden := p.Unanswered - len(p.Latest); hidden > 0 {
+			fmt.Fprintf(&b, "(%d earlier unanswered message(s) not shown; use get_messages for the full chat)\n", hidden)
+		}
+		for _, m := range p.Latest {
+			m.Text = clipText(m.Text, maxPendingTextBytes)
+			b.WriteString(messageBlock(m))
+		}
+		b.WriteString("</pending_chat>\n")
+	}
+	return b.String()
+}
+
 func chatTag(c store.Chat) string {
 	return fmt.Sprintf(`<untrusted_chat jid="%s" name="%s" name_source="%s" is_group="%t" last_message_at="%s"/>`,
 		escAttr(c.JID), escAttr(c.Name), escAttr(c.NameSource), c.IsGroup, fmtTime(c.LastMsgAt))

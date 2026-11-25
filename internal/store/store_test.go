@@ -532,3 +532,62 @@ func TestSyncAddressBookContactReplacesName(t *testing.T) {
 		t.Fatalf("origen del nombre: %+v", ch)
 	}
 }
+
+func TestPendingReplies(t *testing.T) {
+	s := newStore(t)
+	seed(t, s) // juan: él escribió y yo contesté. familia: escribieron ana y juan, yo no.
+	ctx := context.Background()
+	carla := "5491133333333@s.whatsapp.net"
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.UpsertMessages(ctx, []Message{
+		// ana: yo escribí, después ella mandó dos mensajes.
+		{ID: "a1", ChatJID: ana, SenderJID: "me", FromMe: true, TS: t0.Add(10 * time.Minute), Text: "¿venís?", Kind: "text"},
+		{ID: "a2", ChatJID: ana, SenderJID: ana, TS: t0.Add(20 * time.Minute), Text: "sí", Kind: "text"},
+		{ID: "a3", ChatJID: ana, SenderJID: ana, TS: t0.Add(30 * time.Minute), Text: "¿a qué hora?", Kind: "text"},
+		// carla: una desconocida a la que nunca le escribí.
+		{ID: "c1", ChatJID: carla, SenderJID: carla, TS: t0.Add(5 * time.Minute), Text: "hola, soy Carla", Kind: "text"},
+	}))
+
+	ps, err := s.PendingReplies(ctx, time.Time{}, false, 0)
+	must(err)
+	if len(ps) != 2 || ps[0].Chat.JID != ana || ps[1].Chat.JID != carla {
+		t.Fatalf("esperaba ana y carla, en ese orden: %+v", ps)
+	}
+	if p := ps[0]; p.Unanswered != 2 || !p.WaitingSince.Equal(t0.Add(20*time.Minute)) || !p.LastAt.Equal(t0.Add(30*time.Minute)) || !p.RepliedBefore {
+		t.Errorf("ana: %+v", p)
+	}
+	if p := ps[1]; p.Unanswered != 1 || p.RepliedBefore {
+		t.Errorf("carla: %+v", p)
+	}
+
+	// Con grupos entra familia, donde nunca escribí.
+	ps, err = s.PendingReplies(ctx, time.Time{}, true, 0)
+	must(err)
+	if len(ps) != 3 || ps[1].Chat.JID != carla || ps[2].Chat.JID != familia || ps[2].Unanswered != 2 {
+		t.Fatalf("con grupos: %+v", ps)
+	}
+
+	// since deja afuera lo que no tuvo actividad reciente.
+	ps, _ = s.PendingReplies(ctx, t0.Add(25*time.Minute), true, 0)
+	if len(ps) != 1 || ps[0].Chat.JID != ana {
+		t.Fatalf("since: %+v", ps)
+	}
+
+	// Contestar saca el chat de la lista.
+	must(s.UpsertMessages(ctx, []Message{{ID: "a4", ChatJID: ana, SenderJID: "me", FromMe: true, TS: t0.Add(40 * time.Minute), Text: "a las 9", Kind: "text"}}))
+	ps, _ = s.PendingReplies(ctx, time.Time{}, false, 0)
+	if len(ps) != 1 || ps[0].Chat.JID != carla {
+		t.Fatalf("después de contestar: %+v", ps)
+	}
+
+	// Un chat excluido no aparece.
+	must(s.SetBlocklist(ctx, []string{carla}))
+	if ps, _ = s.PendingReplies(ctx, time.Time{}, false, 0); len(ps) != 0 {
+		t.Fatalf("chat excluido: %+v", ps)
+	}
+}

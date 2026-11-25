@@ -92,7 +92,8 @@ Si querés ahorrarte los pedidos de permiso de lectura, permití solo esas herra
       "mcp__whatsapp__list_chats",
       "mcp__whatsapp__get_messages",
       "mcp__whatsapp__search_messages",
-      "mcp__whatsapp__search_contacts"
+      "mcp__whatsapp__search_contacts",
+      "mcp__whatsapp__pending_replies"
     ],
     "ask": ["mcp__whatsapp__send_message"]
   }
@@ -107,7 +108,10 @@ Si querés ahorrarte los pedidos de permiso de lectura, permití solo esas herra
 | `get_messages(chat, since?, until?, limit?)` | Mensajes de un chat, en orden cronológico |
 | `search_messages(query, chat?, since?, limit?)` | Búsqueda de texto completo, sin distinguir tildes |
 | `search_contacts(query)` | Contactos por nombre, teléfono o JID |
+| `pending_replies(since?, include_groups?, limit?)` | Chats que esperan tu respuesta, con cuánto llevan esperando y los últimos mensajes sin contestar |
 | `send_message(chat, text, confirm?, confirm_token?)` | Manda un mensaje de texto. El destinatario tiene que ser un teléfono o un JID |
+
+`pending_replies` responde "¿a quién le debo respuesta?". Lista los chats donde alguien escribió después de tu último mensaje; por defecto, chats directos de los últimos 7 días. Es una heurística calculada sobre la base local: las reacciones y las llamadas no cuentan como respuesta, y no puede saber si un mensaje no necesita contestación.
 
 Para leer, `chat` acepta un JID, un teléfono con código de país o el nombre del chat. Un nombre ambiguo falla y lista los candidatos. `limit` vale 50 por defecto y tiene un tope de 200.
 
