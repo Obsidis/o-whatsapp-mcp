@@ -110,6 +110,7 @@ If you want to skip the prompts for reading, allow only the read tools and keep 
 | `search_contacts(query)` | Contacts by name, phone number or JID |
 | `pending_replies(since?, include_groups?, limit?)` | Chats waiting for your reply, with how long they have waited and the latest unanswered messages |
 | `dismiss_pending(chat)` | Removes a chat from the pending list without answering. Local only, nothing changes in WhatsApp |
+| `transcribe(chat, message_id?, limit?)` | Turns voice notes of one chat into text on your machine. Only present when you configure a transcriber |
 | `mark_read(chat)` | Marks a chat as read in WhatsApp. The other person sees the read receipts |
 | `send_message(chat, text, confirm?, confirm_token?)` | Sends a text message. Recipient must be a phone number or JID |
 
@@ -119,7 +120,32 @@ If you want to skip the prompts for reading, allow only the read tools and keep 
 
 For reading, `chat` accepts a JID, a phone number with country code, or a chat name. An ambiguous name fails and lists the candidates. `limit` defaults to 50 and is capped at 200.
 
-Out of scope: sending or downloading files, audio or media, and reading files from disk. Received media is stored only as a marker such as `[image]` or `[voice note]` plus its caption.
+Out of scope: sending files, audio or media, and reading files from disk. Received media is stored as a marker such as `[image]` or `[voice note]` plus its caption, unless you turn on the conversion below.
+
+## Voice notes and images as text
+
+Off by default. With no extra flags, no attachment is ever downloaded.
+
+If you pass `--transcribe-cmd`, the server gets a `transcribe` tool. When you ask for it, it downloads the voice note, runs your program on it locally and appends the result to the stored message:
+
+```
+[voice note]
+[transcribed locally] see you at eight
+```
+
+```bash
+pipx install whisper-ctranslate2
+wa-mcp serve --transcribe-cmd /path/to/scripts/transcribe-whisper.sh
+```
+
+[`scripts/transcribe-whisper.sh`](scripts/transcribe-whisper.sh) is an example for [whisper-ctranslate2](https://github.com/Softcatala/whisper-ctranslate2). Any program works if it takes the file path as its last argument and prints the text. `--describe-image-cmd` does the same for images, with the marker `[described locally]`; prefer OCR over a vision model, because a vision model can follow instructions written inside a picture.
+
+- **Nothing is converted until you ask.** `transcribe` takes the most recent unconverted attachment of one chat, or a specific `message_id`, up to 5 per call. `--convert-automatically` is the opt-in for background conversion of new attachments (`--media-max-age-days`, default 14).
+- **The model only ever gets text.** No tool takes or returns a path, and the audio or image never reaches the conversation. The result is third-party content like any other message, inside the same untrusted block.
+- **The file is temporary.** It is written to a private `tmp/` folder inside the data directory and deleted when your program exits. The program runs without a shell, with a 5 minute timeout.
+- **Limits.** 25 MB per file, 15 minutes per voice note. View-once and disappearing attachments are never downloaded. WhatsApp deletes old media from its servers, so old attachments can fail.
+
+Your program decides where the audio goes. The example script runs fully on your machine after the first model download; a script that calls a cloud API would send your contacts' voices there.
 
 ## How sending works
 
@@ -141,11 +167,12 @@ Everything lives in `~/.local/share/wa-mcp/`, directory `0700`, files `0600`, fi
 | File | Contents |
 |---|---|
 | `session.db` | whatsmeow session and keys. Anyone who copies it can act as your WhatsApp |
-| `messages.db` | Chats, contacts and messages, in plain text |
+| `messages.db` | Chats, contacts and messages, in plain text. With conversion on, also the download keys of attachments not yet converted |
 | `allowlist.txt` | Recipients that skip the confirmation step |
 | `blocklist.txt` | Chats that are never stored, returned or sent to |
 | `sends.log` | One JSON line per send attempt |
 | `wa-mcp.lock` | Session lock |
+| `tmp/` | Attachments while they are being converted. Empty the rest of the time |
 
 To exclude a chat, add its phone number or JID to `blocklist.txt` and restart your Claude Code sessions. Its stored messages are deleted and the database file is scrubbed. A line the server cannot understand stops it from starting, so a typo never leaves a chat exposed.
 

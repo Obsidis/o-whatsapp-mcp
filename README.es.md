@@ -110,6 +110,7 @@ Si querés ahorrarte los pedidos de permiso de lectura, permití solo esas herra
 | `search_contacts(query)` | Contactos por nombre, teléfono o JID |
 | `pending_replies(since?, include_groups?, limit?)` | Chats que esperan tu respuesta, con cuánto llevan esperando y los últimos mensajes sin contestar |
 | `dismiss_pending(chat)` | Saca un chat de la lista de pendientes sin contestarlo. Solo local, no cambia nada en WhatsApp |
+| `transcribe(chat, message_id?, limit?)` | Pasa a texto las notas de voz de un chat, en tu máquina. Solo existe si configurás un transcriptor |
 | `mark_read(chat)` | Marca un chat como leído en WhatsApp. La otra persona ve los tildes de lectura |
 | `send_message(chat, text, confirm?, confirm_token?)` | Manda un mensaje de texto. El destinatario tiene que ser un teléfono o un JID |
 
@@ -119,7 +120,32 @@ Si querés ahorrarte los pedidos de permiso de lectura, permití solo esas herra
 
 Para leer, `chat` acepta un JID, un teléfono con código de país o el nombre del chat. Un nombre ambiguo falla y lista los candidatos. `limit` vale 50 por defecto y tiene un tope de 200.
 
-Fuera de alcance: mandar o descargar archivos, audios o media, y leer archivos del disco. La media recibida se guarda solo como un marcador (`[image]`, `[voice note]`) más su epígrafe.
+Fuera de alcance: mandar archivos, audios o media, y leer archivos del disco. La media recibida se guarda como un marcador (`[image]`, `[voice note]`) más su epígrafe, salvo que actives la conversión de abajo.
+
+## Notas de voz e imágenes como texto
+
+Apagado por defecto. Sin opciones extra, nunca se descarga ningún adjunto.
+
+Si pasás `--transcribe-cmd`, el servidor suma la herramienta `transcribe`. Cuando la pedís, descarga la nota de voz, corre tu programa sobre ella en tu máquina y agrega el resultado al mensaje guardado:
+
+```
+[voice note]
+[transcribed locally] nos vemos a las ocho
+```
+
+```bash
+pipx install whisper-ctranslate2
+wa-mcp serve --transcribe-cmd /ruta/a/scripts/transcribe-whisper.sh
+```
+
+[`scripts/transcribe-whisper.sh`](scripts/transcribe-whisper.sh) es un ejemplo para [whisper-ctranslate2](https://github.com/Softcatala/whisper-ctranslate2). Sirve cualquier programa que reciba la ruta del archivo como último argumento e imprima el texto. `--describe-image-cmd` hace lo mismo con las imágenes, con el marcador `[described locally]`; conviene un OCR antes que un modelo de visión, porque un modelo de visión puede obedecer instrucciones escritas dentro de una foto.
+
+- **Nada se convierte hasta que lo pedís.** `transcribe` toma el adjunto sin convertir más reciente de un chat, o un `message_id` puntual, hasta 5 por llamada. `--convert-automatically` es la opción para convertir en segundo plano los adjuntos nuevos (`--media-max-age-days`, 14 por defecto).
+- **Al modelo solo le llega texto.** Ninguna herramienta recibe ni devuelve rutas, y el audio o la imagen nunca entran a la conversación. El resultado es contenido de terceros como cualquier otro mensaje, dentro del mismo bloque no confiable.
+- **El archivo es temporal.** Se escribe en una carpeta privada `tmp/` dentro de la carpeta de datos y se borra cuando tu programa termina. El programa corre sin shell y con un límite de 5 minutos.
+- **Límites.** 25 MB por archivo y 15 minutos por nota de voz. Los adjuntos de ver una vez y los temporales nunca se descargan. WhatsApp borra la media vieja de sus servidores, así que los adjuntos viejos pueden fallar.
+
+Tu programa decide a dónde va el audio. El script de ejemplo corre entero en tu máquina después de bajar el modelo la primera vez; un script que llame a una API en la nube mandaría ahí las voces de tus contactos.
 
 Los textos que lee el modelo (descripciones, avisos, errores) están en inglés.
 
@@ -143,11 +169,12 @@ Todo vive en `~/.local/share/wa-mcp/`, con la carpeta en `0700` y los archivos e
 | Archivo | Contenido |
 |---|---|
 | `session.db` | Sesión y claves de whatsmeow. Quien la copie puede actuar como tu WhatsApp |
-| `messages.db` | Chats, contactos y mensajes, en texto plano |
+| `messages.db` | Chats, contactos y mensajes, en texto plano. Con la conversión activada, también las claves de descarga de los adjuntos todavía no convertidos |
 | `allowlist.txt` | Destinatarios que saltean la confirmación |
 | `blocklist.txt` | Chats que no se guardan, no se devuelven y a los que no se envía |
 | `sends.log` | Una línea JSON por intento de envío |
 | `wa-mcp.lock` | Lock de la sesión |
+| `tmp/` | Adjuntos mientras se convierten. Vacía el resto del tiempo |
 
 Para excluir un chat, agregá su teléfono o JID a `blocklist.txt` y reiniciá tus sesiones de Claude Code. Sus mensajes guardados se borran y se limpia el archivo de la base. Si el servidor no entiende una línea, no arranca: así un error de tipeo nunca deja un chat expuesto.
 

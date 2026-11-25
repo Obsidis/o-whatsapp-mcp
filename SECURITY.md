@@ -22,9 +22,11 @@ Out of scope: an attacker who already runs code as your user, or who has your di
 
 ## What it does
 
-**No network surface.** The process opens no listening socket. It talks MCP over stdio and reaches the network only through whatsmeow, to WhatsApp's servers (the websocket, and WhatsApp's media hosts for history sync). There is no local HTTP API for another process or a web page to call.
+**No network surface.** The process opens no listening socket. It talks MCP over stdio and reaches the network only through whatsmeow, to WhatsApp's servers (the websocket, and WhatsApp's media hosts for history sync and for attachments you ask to convert). There is no local HTTP API for another process or a web page to call.
 
-**No file access.** No tool accepts or returns a file path. Media is never downloaded or sent. The server reads and writes only inside its data directory, and refuses symlinks there.
+**No file access.** No tool accepts or returns a file path. Media is never sent. The server reads and writes only inside its data directory, and refuses symlinks there.
+
+**Attachments reach the model only as text, and only if you turn that on.** By default no attachment is downloaded. With `--transcribe-cmd` or `--describe-image-cmd`, the `transcribe` tool downloads an attachment when called, writes it to a private temporary file inside the data directory, runs your local program on it without a shell, appends the program's output (capped at 64 KB) to the stored message and deletes the file. The tool takes a chat and an optional message ID, never a path, and converts at most 5 attachments per call. Files over 25 MB, voice notes over 15 minutes, and view-once or disappearing attachments are skipped. Background conversion exists only behind `--convert-automatically`.
 
 **Third-party content is marked as data.** Message text, contact names, group names and file names are returned inside `<untrusted_message>`, `<untrusted_chat>` or `<untrusted_contact>` blocks. `<`, `>` and `&` are escaped so content cannot close its block or forge another one. Control characters, line separators and text-direction overrides are stripped from names. Every response starts with a notice, and the tool descriptions repeat it.
 
@@ -46,7 +48,7 @@ Out of scope: an attacker who already runs code as your user, or who has your di
 
 - `blocklist.txt` excludes chats entirely: not stored, not returned, not sendable. It covers both forms of a number (phone and WhatsApp's internal LID) when the mapping is known. Adding a chat deletes what was stored and scrubs the database file. A malformed line stops the server from starting.
 - `--max-age-days N` hides chats and messages older than N days.
-- `--read-only` removes `send_message` from the server.
+- `--read-only` removes `send_message`, `mark_read` and `dismiss_pending` from the server.
 
 **Sender intent is respected.** The content of view-once and disappearing messages is not stored, only a placeholder. Messages deleted by their author while the server is running are deleted locally.
 
@@ -63,6 +65,8 @@ Read these before you trust it with anything.
 - **The permission prompt shows a number, not a person.** You are expected to check it. The preview includes the saved name when there is one, and a warning when the name was chosen by someone else.
 - **Marking content as untrusted is advice to the model, not enforcement.** Models usually respect it. Nothing guarantees they always will.
 - **The blocklist has edges.** It excludes a chat, not a person: their messages in group chats stay visible unless you list the group too. If WhatsApp has not yet told the client which LID belongs to a phone number, a chat can be stored under the unknown form until the next start. whatsmeow's own `session.db` keeps contact names and identifiers for everyone, including excluded chats. The list is read at startup, by the instance that holds the WhatsApp connection: restart all sessions after editing it.
+- **Converted attachments are a new way in for injected text.** A transcript or an image description is third-party content and is marked like any message, but spoken or pictured instructions now reach the model where before there was only `[voice note]`. A vision model used for images can itself be steered by text in the picture; OCR cannot.
+- **Your converter is outside this project's guarantees.** It receives the decrypted file and can do anything your user can. If it calls a remote API, the attachment leaves your machine. While conversion is enabled, `messages.db` also holds the keys needed to download attachments not yet converted; they are cleared once an attachment is converted, skipped or has failed three times.
 - **`--max-age-days` does not window `search_contacts`.** Your address book is still searchable.
 - **Nothing is encrypted at rest.** `messages.db` is plain text. Scrubbing after a blocklist change overwrites freed pages, but it is not a forensic erase and does not touch backups or filesystem snapshots.
 - **`sends.log` hashes are not secret for short texts.** An unsalted SHA-256 of "ok" is guessable. The log shows that something was sent and lets you match a text you already know.
