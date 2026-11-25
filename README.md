@@ -95,7 +95,7 @@ If you want to skip the prompts for reading, allow only the read tools and keep 
       "mcp__whatsapp__search_contacts",
       "mcp__whatsapp__pending_replies"
     ],
-    "ask": ["mcp__whatsapp__send_message"]
+    "ask": ["mcp__whatsapp__send_message", "mcp__whatsapp__mark_read"]
   }
 }
 ```
@@ -109,7 +109,11 @@ If you want to skip the prompts for reading, allow only the read tools and keep 
 | `search_messages(query, chat?, since?, limit?)` | Full-text search, accent-insensitive |
 | `search_contacts(query)` | Contacts by name, phone number or JID |
 | `pending_replies(since?, include_groups?, limit?)` | Chats waiting for your reply, with how long they have waited and the latest unanswered messages |
+| `dismiss_pending(chat)` | Removes a chat from the pending list without answering. Local only, nothing changes in WhatsApp |
+| `mark_read(chat)` | Marks a chat as read in WhatsApp. The other person sees the read receipts |
 | `send_message(chat, text, confirm?, confirm_token?)` | Sends a text message. Recipient must be a phone number or JID |
+
+`mark_read` and `send_message` act on your real account, so keep both on `ask` in your permissions. `dismiss_pending` only changes a local list, and the chat comes back when a new message arrives.
 
 `pending_replies` answers "who do I owe a reply?". It lists the chats where someone wrote after your last message, direct chats from the last 7 days by default. It is a heuristic computed from the local database: reactions and calls do not count as replies, and it cannot know that a message needs no answer.
 

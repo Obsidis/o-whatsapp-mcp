@@ -146,6 +146,10 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE TABLE IF NOT EXISTS blocked (
   jid  TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS dismissed (
+  chat_jid  TEXT PRIMARY KEY,
+  until_ts  INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_jid, ts);
 CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(ts);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
@@ -210,6 +214,7 @@ func (s *Store) SetBlocklist(ctx context.Context, jids []string) error {
 		`DELETE FROM messages WHERE chat_jid IN (SELECT jid FROM blocked)`,
 		`DELETE FROM chats WHERE jid IN (SELECT jid FROM blocked)`,
 		`DELETE FROM contacts WHERE jid IN (SELECT jid FROM blocked)`,
+		`DELETE FROM dismissed WHERE chat_jid IN (SELECT jid FROM blocked)`,
 	} {
 		res, err := tx.ExecContext(ctx, q)
 		if err != nil {
@@ -482,7 +487,8 @@ FROM pend p
 JOIN chats c ON c.jid = p.chat_jid
 LEFT JOIN contacts ct ON ct.jid = c.jid
 LEFT JOIN last_mine lm ON lm.chat_jid = c.jid
-WHERE c.jid NOT IN (SELECT jid FROM blocked)`
+WHERE c.jid NOT IN (SELECT jid FROM blocked)
+  AND p.last_ts > COALESCE((SELECT d.until_ts FROM dismissed d WHERE d.chat_jid = c.jid), 0)`
 	var args []any
 	if !since.IsZero() {
 		q += ` AND p.last_ts >= ?`
@@ -508,6 +514,66 @@ WHERE c.jid NOT IN (SELECT jid FROM blocked)`
 		}
 		p.Chat.LastMsgAt, p.WaitingSince, p.LastAt = fromUnix(last), fromUnix(first), fromUnix(lastPending)
 		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// unansweredWhere selecciona los mensajes recibidos en un chat después
+// del último mensaje del usuario. Lleva dos parámetros: el chat, dos veces.
+const unansweredWhere = `chat_jid = ? AND from_me = 0
+  AND ts > COALESCE((SELECT MAX(ts) FROM messages WHERE chat_jid = ? AND from_me = 1), 0)`
+
+// DismissPending saca un chat de la lista de pendientes sin contestarlo.
+// Vale hasta que llegue un mensaje nuevo: ahí vuelve a aparecer. Es un
+// dato local, no cambia nada en WhatsApp. Devuelve cuántos mensajes sin
+// contestar quedaron descartados (0: no había nada pendiente).
+func (s *Store) DismissPending(ctx context.Context, chatJID string) (int, error) {
+	if s.Blocked(chatJID) {
+		return 0, nil
+	}
+	var n int
+	var last sql.NullInt64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*), MAX(ts) FROM messages WHERE `+unansweredWhere, chatJID, chatJID).Scan(&n, &last)
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO dismissed (chat_jid, until_ts) VALUES (?, ?)
+ON CONFLICT(chat_jid) DO UPDATE SET until_ts = MAX(dismissed.until_ts, excluded.until_ts)`,
+		chatJID, last.Int64)
+	return n, err
+}
+
+// UnansweredRef identifica un mensaje recibido y todavía sin contestar.
+type UnansweredRef struct {
+	ID        string
+	SenderJID string
+	TS        time.Time
+}
+
+// UnansweredMessages devuelve los mensajes recibidos en un chat después
+// del último mensaje del usuario, del más nuevo al más viejo.
+func (s *Store) UnansweredMessages(ctx context.Context, chatJID string, limit int) ([]UnansweredRef, error) {
+	if s.Blocked(chatJID) {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, sender_jid, ts FROM messages WHERE `+unansweredWhere+` ORDER BY ts DESC, rowid DESC LIMIT ?`,
+		chatJID, chatJID, ClampLimit(limit))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UnansweredRef
+	for rows.Next() {
+		var r UnansweredRef
+		var ts int64
+		if err := rows.Scan(&r.ID, &r.SenderJID, &ts); err != nil {
+			return nil, err
+		}
+		r.TS = fromUnix(ts)
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }

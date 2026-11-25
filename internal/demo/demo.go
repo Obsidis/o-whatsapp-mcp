@@ -117,3 +117,6 @@ func (s *Sender) SendText(ctx context.Context, jid, text string) (string, error)
 	}})
 	return id, err
 }
+
+// MarkRead simula el aviso de lectura: en la demo no hay a quién avisarle.
+func (s *Sender) MarkRead(context.Context, string, []store.UnansweredRef) error { return nil }

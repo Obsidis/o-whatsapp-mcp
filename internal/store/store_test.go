@@ -591,3 +591,63 @@ func TestPendingReplies(t *testing.T) {
 		t.Fatalf("chat excluido: %+v", ps)
 	}
 }
+
+func TestDismissPendingAndUnanswered(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.UpsertMessages(ctx, []Message{
+		{ID: "a1", ChatJID: ana, SenderJID: "me", FromMe: true, TS: t0.Add(10 * time.Minute), Text: "¿venís?", Kind: "text"},
+		{ID: "a2", ChatJID: ana, SenderJID: ana, TS: t0.Add(20 * time.Minute), Text: "sí", Kind: "text"},
+		{ID: "a3", ChatJID: ana, SenderJID: ana, TS: t0.Add(30 * time.Minute), Text: "gracias", Kind: "text"},
+	}))
+
+	// Solo lo recibido después de mi último mensaje, del más nuevo al más viejo.
+	refs, err := s.UnansweredMessages(ctx, ana, 0)
+	must(err)
+	if len(refs) != 2 || refs[0].ID != "a3" || refs[1].ID != "a2" || refs[0].SenderJID != ana || !refs[0].TS.Equal(t0.Add(30*time.Minute)) {
+		t.Fatalf("%+v", refs)
+	}
+	// En juan contesté yo último: nada.
+	if refs, _ := s.UnansweredMessages(ctx, juan, 0); len(refs) != 0 {
+		t.Fatalf("juan: %+v", refs)
+	}
+
+	n, err := s.DismissPending(ctx, ana)
+	must(err)
+	if n != 2 {
+		t.Fatalf("descartados: %d", n)
+	}
+	if ps, _ := s.PendingReplies(ctx, time.Time{}, false, 0); len(ps) != 0 {
+		t.Fatalf("ana debería haber salido: %+v", ps)
+	}
+	// Descartar no borra mensajes.
+	if ms, _ := s.GetMessages(ctx, ana, time.Time{}, time.Time{}, 0); len(ms) != 3 {
+		t.Fatalf("mensajes: %+v", ms)
+	}
+	if n, _ := s.DismissPending(ctx, juan); n != 0 {
+		t.Errorf("juan no tenía pendientes: %d", n)
+	}
+
+	// Un mensaje nuevo la trae de vuelta, con todo lo que sigue sin contestar.
+	must(s.UpsertMessages(ctx, []Message{{ID: "a4", ChatJID: ana, SenderJID: ana, TS: t0.Add(40 * time.Minute), Text: "¿y?", Kind: "text"}}))
+	ps, _ := s.PendingReplies(ctx, time.Time{}, false, 0)
+	if len(ps) != 1 || ps[0].Chat.JID != ana || ps[0].Unanswered != 3 {
+		t.Fatalf("debería volver: %+v", ps)
+	}
+
+	// Sobre un chat excluido no hace nada.
+	must(s.SetBlocklist(ctx, []string{ana}))
+	if n, _ := s.DismissPending(ctx, ana); n != 0 {
+		t.Errorf("excluido: %d", n)
+	}
+	if refs, _ := s.UnansweredMessages(ctx, ana, 0); len(refs) != 0 {
+		t.Errorf("excluido: %+v", refs)
+	}
+}

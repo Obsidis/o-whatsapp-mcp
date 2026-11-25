@@ -40,6 +40,8 @@ Out of scope: an attacker who already runs code as your user, or who has your di
 - Only users and groups can be recipients, never status broadcasts or channels.
 - Every attempt, including refused ones, is appended to `sends.log`.
 
+**Read receipts are gated too.** `mark_read` tells the other person you read their messages, so it takes a phone number or JID only, refuses excluded chats, is logged in `sends.log`, and does not exist in `--read-only` mode. It has no preview step: the control is Claude Code's permission prompt. `dismiss_pending` changes only a local list.
+
 **You decide what the model can see.**
 
 - `blocklist.txt` excludes chats entirely: not stored, not returned, not sendable. It covers both forms of a number (phone and WhatsApp's internal LID) when the mapping is known. Adding a chat deletes what was stored and scrubs the database file. A malformed line stops the server from starting.

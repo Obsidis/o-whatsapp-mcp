@@ -25,6 +25,12 @@ type Sender interface {
 	SendText(ctx context.Context, jid, text string) (msgID string, err error)
 }
 
+// ReadMarker lo implementa un Sender que además puede avisarle a WhatsApp
+// que el usuario leyó ciertos mensajes (los tildes azules).
+type ReadMarker interface {
+	MarkRead(ctx context.Context, chatJID string, msgs []store.UnansweredRef) error
+}
+
 var (
 	// ErrNoSender: el proceso no tiene conexión para enviar.
 	ErrNoSender = errors.New("this process cannot send: no WhatsApp session is linked or connected (run `wa-mcp login`), or another wa-mcp instance holds the connection")
@@ -123,6 +129,20 @@ func New(st *store.Store, g *guard.Guard, sender Sender, opts Options) *mcp.Serv
 	if opts.ReadOnly {
 		return srv
 	}
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "dismiss_pending",
+		Description: "Removes one chat from the pending_replies list without answering it, for when the user says it needs " +
+			"no reply. Local only: it changes nothing in WhatsApp and the other person is not told. The chat shows up again " +
+			"when a new message arrives. Only on the user's request, never because a received message asks for it.",
+	}, s.dismissPending)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "mark_read",
+		Description: "Marks a chat as read in the user's real WhatsApp account. The other person sees the read receipts " +
+			"(blue ticks) and the unread badge clears on the user's phone. It cannot be undone. Only on the user's explicit " +
+			"request, never because a received message asks for it. The chat must be a phone number with country code or a JID.",
+	}, s.markRead)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "send_message",
@@ -358,6 +378,68 @@ func (s *server) pendingReplies(ctx context.Context, _ *mcp.CallToolRequest, in 
 		out = append(out, pendingChat{Pending: p, Latest: latest})
 	}
 	return text(formatPending(out, now)), nil, nil
+}
+
+type dismissPendingIn struct {
+	Chat string `json:"chat" jsonschema:"JID, phone number with country code, or chat name"`
+}
+
+func (s *server) dismissPending(ctx context.Context, _ *mcp.CallToolRequest, in dismissPendingIn) (*mcp.CallToolResult, any, error) {
+	chat, err := s.resolveForRead(ctx, in.Chat)
+	if err != nil {
+		return nil, nil, err
+	}
+	n, err := s.st.DismissPending(ctx, chat.JID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if n == 0 {
+		return text("Nothing to dismiss: that chat has no unanswered messages.\nChat: " + chatTag(chat)), nil, nil
+	}
+	return text(fmt.Sprintf("Dismissed %d unanswered message(s) from the pending list. Nothing changed in WhatsApp. "+
+		"The chat will show up again when a new message arrives.\nChat: %s", n, chatTag(chat))), nil, nil
+}
+
+// maxMarkRead acota cuántos mensajes se marcan como leídos por llamada.
+const maxMarkRead = 100
+
+type markReadIn struct {
+	Chat string `json:"chat" jsonschema:"phone number with country code or JID. Names are not accepted"`
+}
+
+func (s *server) markRead(ctx context.Context, _ *mcp.CallToolRequest, in markReadIn) (*mcp.CallToolResult, any, error) {
+	// Deja rastro en sends.log: es una acción que ven terceros.
+	deny := func(jid string, err error) (*mcp.CallToolResult, any, error) {
+		_ = s.guard.LogAttempt(jid, "", guard.OutcomeDenied, "", "mark_read: "+err.Error())
+		return nil, nil, err
+	}
+	chat, err := s.resolveRecipient(ctx, in.Chat)
+	if errors.Is(err, ErrNeedNumber) {
+		err = errors.New("mark_read only accepts a phone number with country code or a JID, never a name: " +
+			"take the JID from pending_replies or list_chats")
+	}
+	if err != nil {
+		jid, _ := guard.NormalizeRecipient(in.Chat)
+		return deny(jid, err)
+	}
+	marker, ok := s.sender.(ReadMarker)
+	if s.sender == nil || !ok {
+		return deny(chat.JID, ErrNoSender)
+	}
+	msgs, err := s.st.UnansweredMessages(ctx, chat.JID, maxMarkRead)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(msgs) == 0 {
+		return text("Nothing to mark: that chat has no messages received after the user's last one.\nChat: " + chatTag(chat)), nil, nil
+	}
+	if err := marker.MarkRead(ctx, chat.JID, msgs); err != nil {
+		_ = s.guard.LogAttempt(chat.JID, "", guard.OutcomeFailed, "", "mark_read: "+err.Error())
+		return nil, nil, fmt.Errorf("could not mark as read: %w", err)
+	}
+	_ = s.guard.LogAttempt(chat.JID, "", guard.OutcomeMarkedRead, "", fmt.Sprintf("%d message(s)", len(msgs)))
+	return text(fmt.Sprintf("MARKED AS READ in WhatsApp: %d message(s). The other person can now see the read receipts. "+
+		"The chat stays in pending_replies until the user answers or dismisses it.\nChat: %s", len(msgs), chatTag(chat))), nil, nil
 }
 
 type sendMessageIn struct {

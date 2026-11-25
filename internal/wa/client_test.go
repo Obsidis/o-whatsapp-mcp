@@ -194,3 +194,37 @@ func TestHostileEventsDoNotPanicOrBloat(t *testing.T) {
 		t.Fatalf("no debería haberse guardado nada: %+v", chats)
 	}
 }
+
+func TestGroupBySender(t *testing.T) {
+	// Chat directo: un solo recibo, dirigido al chat.
+	got := groupBySender(mom, []store.UnansweredRef{{ID: "B", SenderJID: mom.String()}, {ID: "A", SenderJID: mom.String()}})
+	if len(got) != 1 || got[0].sender != mom || len(got[0].ids) != 2 || got[0].ids[0] != "B" {
+		t.Fatalf("directo: %+v", got)
+	}
+	// Grupo: un recibo por remitente; los remitentes ilegibles se saltean.
+	got = groupBySender(group, []store.UnansweredRef{
+		{ID: "3", SenderJID: mom.String()},
+		{ID: "2", SenderJID: evil.String()},
+		{ID: "1", SenderJID: mom.String()},
+		{ID: "0", SenderJID: ""},
+	})
+	if len(got) != 2 || got[0].sender != mom || len(got[0].ids) != 2 || got[1].sender != evil || len(got[1].ids) != 1 {
+		t.Fatalf("grupo: %+v", got)
+	}
+	if got := groupBySender(mom, nil); len(got) != 0 {
+		t.Fatalf("vacío: %+v", got)
+	}
+}
+
+func TestMarkReadNeedsALinkedSession(t *testing.T) {
+	// Sin cliente de WhatsApp real no hay sesión: tiene que negarse, no romper.
+	c, _ := newClient(t, nil)
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("MarkRead sin sesión entró en pánico: %v", r)
+		}
+	}()
+	if err := c.MarkRead(context.Background(), mom.String(), []store.UnansweredRef{{ID: "A"}}); err == nil {
+		t.Fatal("debería fallar sin sesión vinculada")
+	}
+}

@@ -77,7 +77,7 @@ func Open(ctx context.Context, sessionDSN string, st *store.Store, logOut io.Wri
 }
 
 // Linked informa si ya se vinculó un dispositivo.
-func (c *Client) Linked() bool { return c.cli.Store.ID != nil }
+func (c *Client) Linked() bool { return c.cli != nil && c.cli.Store.ID != nil }
 
 // Connect abre la conexión con WhatsApp. Requiere sesión vinculada, así
 // nunca dispara un QR desde `serve`.
@@ -183,6 +183,68 @@ func (c *Client) SendText(ctx context.Context, jid, text string) (string, error)
 		c.log.Warnf("message sent but not stored locally: %v", err)
 	}
 	return resp.ID, nil
+}
+
+// MarkRead le avisa a WhatsApp que el usuario leyó esos mensajes. Los
+// recibos se mandan agrupados por remitente, como exige el protocolo.
+func (c *Client) MarkRead(ctx context.Context, chatJID string, msgs []store.UnansweredRef) error {
+	if !c.Linked() {
+		return ErrNotLinked
+	}
+	if !c.cli.IsConnected() || !c.cli.IsLoggedIn() {
+		return ErrNotConnected
+	}
+	chat, err := types.ParseJID(chatJID)
+	if err != nil {
+		return fmt.Errorf("invalid JID: %w", err)
+	}
+	switch chat.Server {
+	case types.DefaultUserServer, types.GroupServer, types.HiddenUserServer:
+	default:
+		return fmt.Errorf("unsupported chat type: %s", chat.Server)
+	}
+	if c.blocked(ctx, chat) {
+		return errors.New("that chat is on the blocklist")
+	}
+	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	for _, group := range groupBySender(chat, msgs) {
+		if err := c.cli.MarkRead(ctx, group.ids, time.Now(), chat, group.sender); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type readGroup struct {
+	sender types.JID
+	ids    []types.MessageID
+}
+
+// groupBySender arma un grupo de ids por remitente, en orden de
+// aparición. En un chat directo el remitente es el propio chat.
+func groupBySender(chat types.JID, msgs []store.UnansweredRef) []readGroup {
+	var out []readGroup
+	index := map[string]int{}
+	for _, m := range msgs {
+		sender := chat
+		if chat.Server == types.GroupServer {
+			s, err := types.ParseJID(m.SenderJID)
+			if err != nil || s.IsEmpty() {
+				continue
+			}
+			sender = s.ToNonAD()
+		}
+		key := sender.String()
+		i, ok := index[key]
+		if !ok {
+			i = len(out)
+			index[key] = i
+			out = append(out, readGroup{sender: sender})
+		}
+		out[i].ids = append(out[i].ids, m.ID)
+	}
+	return out
 }
 
 func (c *Client) ownJID() string {

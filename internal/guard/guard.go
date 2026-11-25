@@ -307,10 +307,11 @@ func (g *Guard) takeSlotLocked(now time.Time) error {
 
 // Resultados posibles de un intento de envío en sends.log.
 const (
-	OutcomeSent    = "sent"    // enviado
-	OutcomeFailed  = "failed"  // autorizado, pero el envío falló
-	OutcomePreview = "preview" // no enviado: se devolvió una vista previa
-	OutcomeDenied  = "denied"  // rechazado: token, límite, chat excluido, sin conexión
+	OutcomeMarkedRead = "marked_read" // se avisó a WhatsApp que el chat fue leído
+	OutcomeSent       = "sent"        // enviado
+	OutcomeFailed     = "failed"      // autorizado, pero el envío falló
+	OutcomePreview    = "preview"     // no enviado: se devolvió una vista previa
+	OutcomeDenied     = "denied"      // rechazado: token, límite, chat excluido, sin conexión
 )
 
 type logEntry struct {
