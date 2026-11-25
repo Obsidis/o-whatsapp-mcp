@@ -13,8 +13,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/obsidis/whatsapp-mcp/internal/guard"
-	"github.com/obsidis/whatsapp-mcp/internal/store"
+	"github.com/obsidis/o-whatsapp-mcp/internal/guard"
+	"github.com/obsidis/o-whatsapp-mcp/internal/store"
 )
 
 const (

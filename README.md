@@ -1,6 +1,6 @@
-<p align="center"><img src="assets/logo.svg" width="96" alt="wa-mcp logo"></p>
+<p align="center"><img src="assets/logo.svg" width="96" alt="o-whatsapp-mcp logo"></p>
 
-# wa-mcp
+# o-whatsapp-mcp
 
 A local WhatsApp MCP server for Claude Code that assumes every incoming message might be an attack.
 
@@ -14,7 +14,7 @@ Leer en español: [README.es.md](README.es.md)
 
 ## Why another WhatsApp MCP
 
-Connecting a chat app to an LLM puts three things in the same place: private data, text written by strangers, and a way to send data out. wa-mcp is written from scratch around that combination:
+Connecting a chat app to an LLM puts three things in the same place: private data, text written by strangers, and a way to send data out. o-whatsapp-mcp is written from scratch around that combination:
 
 - **One Go binary.** Nothing else to run next to it.
 - **No open ports.** It speaks MCP over stdio and has no HTTP API.
@@ -29,7 +29,7 @@ Read [SECURITY.md](SECURITY.md) for what it stops, what it does not, and how to 
 The demo mode serves made-up chats and simulates sending. It never connects to WhatsApp.
 
 ```sh
-go install github.com/obsidis/whatsapp-mcp/cmd/wa-mcp@latest
+go install github.com/obsidis/o-whatsapp-mcp/cmd/wa-mcp@latest
 claude mcp add --scope local wa-demo -- ~/go/bin/wa-mcp demo
 ```
 
@@ -44,8 +44,8 @@ One of the demo chats is an unknown number trying a prompt injection. This is wh
 Linux and macOS. Needs Go 1.26 or newer, no CGO. Prebuilt binaries are attached to each release.
 
 ```sh
-git clone https://github.com/obsidis/whatsapp-mcp
-cd whatsapp-mcp
+git clone https://github.com/obsidis/o-whatsapp-mcp
+cd o-whatsapp-mcp
 go test ./...
 go install ./cmd/wa-mcp     # installs ~/go/bin/wa-mcp
 ```

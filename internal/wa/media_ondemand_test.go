@@ -7,7 +7,7 @@ import (
 
 	"go.mau.fi/whatsmeow/types"
 
-	"github.com/obsidis/whatsapp-mcp/internal/store"
+	"github.com/obsidis/o-whatsapp-mcp/internal/store"
 )
 
 func TestConvertChatOnDemand(t *testing.T) {

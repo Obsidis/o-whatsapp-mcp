@@ -1,6 +1,6 @@
 # Security
 
-wa-mcp connects three things that are dangerous together: private data (your chats), text written by strangers (incoming messages) and a way to send data out (`send_message`). It is designed to limit the damage when something goes wrong. It is not "secure", and this page says where the limits are.
+o-whatsapp-mcp connects three things that are dangerous together: private data (your chats), text written by strangers (incoming messages) and a way to send data out (`send_message`). It is designed to limit the damage when something goes wrong. It is not "secure", and this page says where the limits are.
 
 ## Reporting a vulnerability
 

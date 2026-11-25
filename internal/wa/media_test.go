@@ -13,7 +13,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/obsidis/whatsapp-mcp/internal/store"
+	"github.com/obsidis/o-whatsapp-mcp/internal/store"
 )
 
 var mediaKey = []byte("0123456789abcdef0123456789abcdef")

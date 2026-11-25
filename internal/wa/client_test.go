@@ -12,7 +12,7 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/obsidis/whatsapp-mcp/internal/store"
+	"github.com/obsidis/o-whatsapp-mcp/internal/store"
 )
 
 var (

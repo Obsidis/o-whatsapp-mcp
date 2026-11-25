@@ -12,8 +12,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/obsidis/whatsapp-mcp/internal/guard"
-	"github.com/obsidis/whatsapp-mcp/internal/store"
+	"github.com/obsidis/o-whatsapp-mcp/internal/guard"
+	"github.com/obsidis/o-whatsapp-mcp/internal/store"
 )
 
 // Version del servidor MCP.
@@ -94,7 +94,7 @@ func New(st *store.Store, g *guard.Guard, sender Sender, opts Options) *mcp.Serv
 		opts.Now = time.Now
 	}
 	s := &server{st: st, guard: g, sender: sender, opts: opts}
-	srv := mcp.NewServer(&mcp.Implementation{Name: "wa-mcp", Version: Version},
+	srv := mcp.NewServer(&mcp.Implementation{Name: "o-whatsapp-mcp", Version: Version},
 		&mcp.ServerOptions{Instructions: instructions})
 
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}

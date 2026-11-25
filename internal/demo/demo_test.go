@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/obsidis/whatsapp-mcp/internal/store"
+	"github.com/obsidis/o-whatsapp-mcp/internal/store"
 )
 
 func TestSeedAndSend(t *testing.T) {

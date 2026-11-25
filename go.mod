@@ -1,4 +1,4 @@
-module github.com/obsidis/whatsapp-mcp
+module github.com/obsidis/o-whatsapp-mcp
 
 go 1.26.8
 

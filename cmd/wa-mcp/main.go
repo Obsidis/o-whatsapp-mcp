@@ -16,12 +16,12 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/obsidis/whatsapp-mcp/internal/config"
-	"github.com/obsidis/whatsapp-mcp/internal/demo"
-	"github.com/obsidis/whatsapp-mcp/internal/guard"
-	"github.com/obsidis/whatsapp-mcp/internal/mcpserver"
-	"github.com/obsidis/whatsapp-mcp/internal/store"
-	"github.com/obsidis/whatsapp-mcp/internal/wa"
+	"github.com/obsidis/o-whatsapp-mcp/internal/config"
+	"github.com/obsidis/o-whatsapp-mcp/internal/demo"
+	"github.com/obsidis/o-whatsapp-mcp/internal/guard"
+	"github.com/obsidis/o-whatsapp-mcp/internal/mcpserver"
+	"github.com/obsidis/o-whatsapp-mcp/internal/store"
+	"github.com/obsidis/o-whatsapp-mcp/internal/wa"
 )
 
 const usage = `wa-mcp ` + mcpserver.Version + `: local WhatsApp MCP server (stdio only, no open ports)
