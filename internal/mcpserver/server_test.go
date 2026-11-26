@@ -827,7 +827,7 @@ func TestMarkReadIsGated(t *testing.T) {
 	}
 	// Sin conexión.
 	e = setup(t, opts{seed: pendingSeed, noSender: true})
-	if out := e.fail("mark_read", map[string]any{"chat": ana}); !strings.Contains(out, "wa-mcp login") {
+	if out := e.fail("mark_read", map[string]any{"chat": ana}); !strings.Contains(out, "no WhatsApp connection") {
 		t.Errorf("%s", out)
 	}
 	// Descartar es local: funciona igual sin conexión.
@@ -841,5 +841,24 @@ func TestMarkReadIsGated(t *testing.T) {
 	}
 	if len(e.sender.read) != 0 {
 		t.Fatal("no debería haberse marcado nada")
+	}
+}
+
+func TestNoConnectionErrorSaysWhy(t *testing.T) {
+	e := setup(t, opts{noSender: true, server: Options{NoSenderReason: "another session holds the connection"}})
+	for _, tool := range []string{"send_message", "mark_read"} {
+		args := map[string]any{"chat": "5491111111111"}
+		if tool == "send_message" {
+			args["text"] = "hola"
+		}
+		got := e.fail(tool, args)
+		if !strings.Contains(got, "no WhatsApp connection") || !strings.Contains(got, "another session holds the connection") {
+			t.Fatalf("%s: el error no explica el motivo: %s", tool, got)
+		}
+	}
+	// Sin motivo conocido, el mensaje genérico no manda a vincular de nuevo.
+	e = setup(t, opts{noSender: true})
+	if got := e.fail("send_message", map[string]any{"chat": "5491111111111", "text": "hola"}); strings.Contains(got, "login") {
+		t.Fatalf("no debería sugerir login: %s", got)
 	}
 }

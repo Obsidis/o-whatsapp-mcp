@@ -264,6 +264,9 @@ func runServe(args []string) error {
 	case !ok:
 		// La instancia con el lock ya aplicó la lista de excluidos.
 		fmt.Fprintln(os.Stderr, "wa-mcp: another instance holds the WhatsApp connection; this one starts without sending")
+		opts.NoSenderReason = "another Claude Code session started first and holds the WhatsApp connection. " +
+			"The account is linked; do not run `wa-mcp login`. Send from that session, or close it and restart this one. " +
+			"Reading still works here"
 	default:
 		defer lock.Close()
 		client, err := openLinked(ctx, paths, st)
@@ -273,10 +276,12 @@ func runServe(args []string) error {
 		defer client.Close()
 		if !client.Linked() {
 			fmt.Fprintln(os.Stderr, "wa-mcp: no linked session; run `wa-mcp login`. Starting without a connection")
+			opts.NoSenderReason = "no WhatsApp account is linked. The user has to run `wa-mcp login` in a terminal and scan the QR code, then restart this session"
 		} else {
 			if err := client.Connect(); err != nil {
 				// Seguimos sirviendo lo que hay en disco.
 				fmt.Fprintln(os.Stderr, "wa-mcp: could not connect to WhatsApp:", err)
+				opts.NoSenderReason = "the account is linked but connecting to WhatsApp failed at startup. Check the network and restart this session"
 			}
 			if !opts.ReadOnly {
 				sender = client
