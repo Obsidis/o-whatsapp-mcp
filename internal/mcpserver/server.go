@@ -531,7 +531,7 @@ func (s *server) markRead(ctx context.Context, _ *mcp.CallToolRequest, in markRe
 		seen = "The user has read receipts turned off in WhatsApp's privacy settings, so the other person does NOT see blue ticks; " +
 			"the chat is only marked as read on the user's own devices."
 	}
-	return text(fmt.Sprintf("MARKED AS READ in WhatsApp: %d message(s). %s "+
+	return text(fmt.Sprintf("MARKED AS READ in WhatsApp: %d message(s) received since the user's last reply (some may already have been read). %s "+
 		"The chat stays in pending_replies until the user answers or dismisses it.\nChat: %s", len(msgs), seen, chatTag(chat))), nil, nil
 }
 
