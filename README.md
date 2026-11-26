@@ -108,7 +108,7 @@ If you want to skip the prompts for reading, allow only the read tools and keep 
 | `get_messages(chat, since?, until?, limit?)` | Messages of one chat, in chronological order |
 | `search_messages(query, chat?, since?, limit?)` | Full-text search, accent-insensitive |
 | `search_contacts(query)` | Contacts by name, phone number or JID |
-| `pending_replies(since?, include_groups?, limit?)` | Chats waiting for your reply, with how long they have waited and the latest unanswered messages |
+| `pending_replies(since?, include_groups?, limit?, chat?)` | Chats waiting for your reply, with how long they have waited and the latest unanswered messages |
 | `dismiss_pending(chat)` | Removes a chat from the pending list without answering. Local only, nothing changes in WhatsApp |
 | `transcribe(chat, message_id?, limit?)` | Turns voice notes of one chat into text on your machine. Only present when you configure a transcriber |
 | `mark_read(chat)` | Marks a chat as read in WhatsApp. The other person sees the read receipts |

@@ -560,6 +560,20 @@ type Pending struct {
 // hay mensajes de otros posteriores al último mensaje del usuario. Solo
 // entran los que recibieron algo desde since. Más recientes primero.
 func (s *Store) PendingReplies(ctx context.Context, since time.Time, includeGroups bool, limit int) ([]Pending, error) {
+	return s.pendingReplies(ctx, "", since, includeGroups, limit)
+}
+
+// PendingReply es PendingReplies para un solo chat, sea directo o grupo.
+// Devuelve nil si ese chat no espera respuesta.
+func (s *Store) PendingReply(ctx context.Context, chatJID string, since time.Time) (*Pending, error) {
+	ps, err := s.pendingReplies(ctx, chatJID, since, true, 1)
+	if err != nil || len(ps) == 0 {
+		return nil, err
+	}
+	return &ps[0], nil
+}
+
+func (s *Store) pendingReplies(ctx context.Context, chatJID string, since time.Time, includeGroups bool, limit int) ([]Pending, error) {
 	q := `WITH last_mine AS (
   SELECT chat_jid, MAX(ts) AS ts FROM messages WHERE from_me = 1 GROUP BY chat_jid
 ), pend AS (
@@ -580,6 +594,10 @@ WHERE c.jid NOT IN (SELECT jid FROM blocked)
 	if !since.IsZero() {
 		q += ` AND p.last_ts >= ?`
 		args = append(args, since.Unix())
+	}
+	if chatJID != "" {
+		q += ` AND c.jid = ?`
+		args = append(args, chatJID)
 	}
 	if !includeGroups {
 		q += ` AND c.is_group = 0`

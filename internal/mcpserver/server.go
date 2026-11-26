@@ -148,7 +148,7 @@ func New(st *store.Store, g *guard.Guard, sender Sender, opts Options) *mcp.Serv
 		Name: "pending_replies",
 		Description: "Lists the chats that are waiting for the user's reply: those where other people wrote after the user's " +
 			"last message. Returns, per chat, how long it has been waiting and the latest unanswered messages. " +
-			"Direct chats only unless include_groups is set. Use it for questions like \"who do I owe a reply?\"." + untrustedSuffix,
+			"Direct chats only unless include_groups is set. Pass chat to ask about a single chat. Use it for questions like \"who do I owe a reply?\"." + untrustedSuffix,
 		Annotations: readOnly,
 	}, s.pendingReplies)
 
@@ -382,6 +382,7 @@ type pendingRepliesIn struct {
 	Since         string `json:"since,omitempty" jsonschema:"only chats that received something since this date: YYYY-MM-DD or RFC3339 (default: last 7 days)"`
 	IncludeGroups bool   `json:"include_groups,omitempty" jsonschema:"also include group chats (default false: groups rarely need a personal reply)"`
 	Limit         int    `json:"limit,omitempty" jsonschema:"maximum number of chats (default 20, capped at 50)"`
+	Chat          string `json:"chat,omitempty" jsonschema:"only this chat: JID, phone number or name. Nothing about other chats is returned"`
 }
 
 func (s *server) pendingReplies(ctx context.Context, _ *mcp.CallToolRequest, in pendingRepliesIn) (*mcp.CallToolResult, any, error) {
@@ -400,8 +401,21 @@ func (s *server) pendingReplies(ctx context.Context, _ *mcp.CallToolRequest, in 
 	if limit > pendingMaxLimit {
 		limit = pendingMaxLimit
 	}
-	ps, err := s.st.PendingReplies(ctx, s.floor(since), in.IncludeGroups, limit)
-	if err != nil {
+	var ps []store.Pending
+	if strings.TrimSpace(in.Chat) != "" {
+		chat, err := s.resolveForRead(ctx, in.Chat)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, err := s.st.PendingReply(ctx, chat.JID, s.floor(since))
+		if err != nil {
+			return nil, nil, err
+		}
+		if p == nil {
+			return text("That chat is not waiting for the user's reply.\nChat: " + chatTag(chat)), nil, nil
+		}
+		ps = []store.Pending{*p}
+	} else if ps, err = s.st.PendingReplies(ctx, s.floor(since), in.IncludeGroups, limit); err != nil {
 		return nil, nil, err
 	}
 	out := make([]pendingChat, 0, len(ps))

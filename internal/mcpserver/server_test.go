@@ -878,3 +878,29 @@ func TestMarkReadSaysWhenReceiptsAreOff(t *testing.T) {
 		t.Fatalf("debería avisar que no hay tildes azules: %s", out)
 	}
 }
+
+func TestPendingRepliesForOneChat(t *testing.T) {
+	e := setup(t, opts{seed: func(st *store.Store) {
+		pendingSeed(st)
+		st.UpsertMessages(context.Background(), []store.Message{
+			{ID: "c1", ChatJID: carla, SenderJID: carla, TS: time.Date(2026, 11, 24, 11, 0, 0, 0, time.Local), Text: "texto de carla", Kind: "text"},
+		})
+	}, server: Options{Now: pendingNow}})
+	// Sin filtro aparecen los dos.
+	if out := e.ok("pending_replies", nil); !strings.Contains(out, "gracias") || !strings.Contains(out, "texto de carla") {
+		t.Fatalf("%s", out)
+	}
+	// Con filtro, solo el pedido: nada del otro chat.
+	out := e.ok("pending_replies", map[string]any{"chat": ana})
+	if !strings.Contains(out, "gracias") || strings.Contains(out, "carla") || strings.Contains(out, "Carla") {
+		t.Fatalf("se filtró otro chat: %s", out)
+	}
+	// Un chat que no espera respuesta.
+	if out := e.ok("pending_replies", map[string]any{"chat": juan}); !strings.Contains(out, "not waiting") || strings.Contains(out, "gracias") {
+		t.Fatalf("%s", out)
+	}
+	// Un grupo pedido de forma explícita no necesita include_groups.
+	if out := e.ok("pending_replies", map[string]any{"chat": familia}); !strings.Contains(out, familia) || strings.Contains(out, "not waiting") {
+		t.Fatalf("grupo: %s", out)
+	}
+}

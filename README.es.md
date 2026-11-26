@@ -108,7 +108,7 @@ Si querés ahorrarte los pedidos de permiso de lectura, permití solo esas herra
 | `get_messages(chat, since?, until?, limit?)` | Mensajes de un chat, en orden cronológico |
 | `search_messages(query, chat?, since?, limit?)` | Búsqueda de texto completo, sin distinguir tildes |
 | `search_contacts(query)` | Contactos por nombre, teléfono o JID |
-| `pending_replies(since?, include_groups?, limit?)` | Chats que esperan tu respuesta, con cuánto llevan esperando y los últimos mensajes sin contestar |
+| `pending_replies(since?, include_groups?, limit?, chat?)` | Chats que esperan tu respuesta, con cuánto llevan esperando y los últimos mensajes sin contestar |
 | `dismiss_pending(chat)` | Saca un chat de la lista de pendientes sin contestarlo. Solo local, no cambia nada en WhatsApp |
 | `transcribe(chat, message_id?, limit?)` | Pasa a texto las notas de voz de un chat, en tu máquina. Solo existe si configurás un transcriptor |
 | `mark_read(chat)` | Marca un chat como leído en WhatsApp. La otra persona ve los tildes de lectura |
