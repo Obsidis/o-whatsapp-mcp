@@ -228,3 +228,42 @@ func TestMarkReadNeedsALinkedSession(t *testing.T) {
 		t.Fatal("debería fallar sin sesión vinculada")
 	}
 }
+
+func TestReadReceiptGoesToTheAddressTheChatArrivedOn(t *testing.T) {
+	ctx := context.Background()
+	c, st := newClient(t, fakeLIDs{momLID: mom})
+	// Sin nada guardado: al mismo chat.
+	if got := c.receiptTarget(ctx, mom); got != mom {
+		t.Fatalf("sin dato: %v", got)
+	}
+	// El chat llega por LID y se guarda por teléfono: el aviso va al LID.
+	c.onMessage(ctx, msg(momLID, momLID, "L1", txt("hi")))
+	if got := c.receiptTarget(ctx, mom); got != momLID {
+		t.Fatalf("debería ir al LID: %v", got)
+	}
+	// Un mensaje propio no cambia el dato.
+	own := msg(momLID, mom, "O1", txt("yo"))
+	own.Info.IsFromMe = true
+	c.onMessage(ctx, own)
+	if got := c.receiptTarget(ctx, mom); got != momLID {
+		t.Fatalf("un mensaje propio cambió el destino: %v", got)
+	}
+	// Si después llega por teléfono, vuelve al teléfono.
+	c.onMessage(ctx, msg(mom, mom, "P1", txt("hi")))
+	if got := c.receiptTarget(ctx, mom); got != mom {
+		t.Fatalf("debería volver al teléfono: %v", got)
+	}
+	// Los grupos no se tocan.
+	c.onMessage(ctx, msg(group, momLID, "G1", txt("hi")))
+	if got := c.receiptTarget(ctx, group); got != group {
+		t.Fatalf("grupo: %v", got)
+	}
+	// Excluir el chat borra también el dato.
+	c.onMessage(ctx, msg(momLID, momLID, "L2", txt("hi")))
+	if err := st.SetBlocklist(ctx, c.ExpandJIDs(ctx, []string{mom.String()})); err != nil {
+		t.Fatal(err)
+	}
+	if addr, _ := st.ChatAddr(ctx, mom.String()); addr != "" {
+		t.Fatalf("quedó el identificador de un chat excluido: %q", addr)
+	}
+}

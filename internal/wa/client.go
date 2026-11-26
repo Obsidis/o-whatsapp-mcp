@@ -208,8 +208,9 @@ func (c *Client) MarkRead(ctx context.Context, chatJID string, msgs []store.Unan
 	}
 	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
+	to := c.receiptTarget(ctx, chat)
 	for _, group := range groupBySender(chat, msgs) {
-		if err := c.cli.MarkRead(ctx, group.ids, time.Now(), chat, group.sender); err != nil {
+		if err := c.cli.MarkRead(ctx, group.ids, time.Now(), to, group.sender); err != nil {
 			return err
 		}
 	}
@@ -219,6 +220,24 @@ func (c *Client) MarkRead(ctx context.Context, chatJID string, msgs []store.Unan
 type readGroup struct {
 	sender types.JID
 	ids    []types.MessageID
+}
+
+// receiptTarget devuelve a dónde mandar el aviso de lectura de un chat:
+// el identificador con el que llegaron sus mensajes, si se conoce y no es
+// el mismo con el que se guarda.
+func (c *Client) receiptTarget(ctx context.Context, chat types.JID) types.JID {
+	if chat.Server != types.DefaultUserServer && chat.Server != types.HiddenUserServer {
+		return chat
+	}
+	addr, err := c.st.ChatAddr(ctx, chat.String())
+	if err != nil || addr == "" {
+		return chat
+	}
+	j, err := types.ParseJID(addr)
+	if err != nil || (j.Server != types.DefaultUserServer && j.Server != types.HiddenUserServer) {
+		return chat
+	}
+	return j.ToNonAD()
 }
 
 // ReadReceiptsHidden dice si el usuario apagó las confirmaciones de
@@ -423,6 +442,13 @@ func (c *Client) resolve(ctx context.Context, info types.MessageInfo) (chat, sen
 	}
 	if info.IsFromMe {
 		return cj.String(), c.ownJID(), true
+	}
+	// Los avisos de lectura tienen que ir al identificador con el que
+	// llegó el chat, que puede ser el LID aunque se guarde por teléfono.
+	if orig := info.Chat.ToNonAD(); orig.Server == types.HiddenUserServer || orig.Server == types.DefaultUserServer {
+		if err := c.st.SetChatAddr(ctx, cj.String(), orig.String()); err != nil {
+			c.log.Warnf("could not store a chat address: %v", err)
+		}
 	}
 	return cj.String(), sj.String(), true
 }

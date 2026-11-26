@@ -178,6 +178,10 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE TABLE IF NOT EXISTS blocked (
   jid  TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS chat_addr (
+  chat_jid  TEXT PRIMARY KEY,
+  addr_jid  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS dismissed (
   chat_jid  TEXT PRIMARY KEY,
   until_ts  INTEGER NOT NULL
@@ -267,6 +271,7 @@ func (s *Store) SetBlocklist(ctx context.Context, jids []string) error {
 		`DELETE FROM chats WHERE jid IN (SELECT jid FROM blocked)`,
 		`DELETE FROM contacts WHERE jid IN (SELECT jid FROM blocked)`,
 		`DELETE FROM dismissed WHERE chat_jid IN (SELECT jid FROM blocked)`,
+		`DELETE FROM chat_addr WHERE chat_jid IN (SELECT jid FROM blocked) OR addr_jid IN (SELECT jid FROM blocked)`,
 	} {
 		res, err := tx.ExecContext(ctx, q)
 		if err != nil {
@@ -970,4 +975,33 @@ WHERE jid = ? AND jid NOT IN (SELECT jid FROM blocked)`, jid).
 		return Contact{}, false, nil
 	}
 	return c, err == nil, err
+}
+
+// SetChatAddr recuerda con qué identificador WhatsApp direcciona un chat
+// directo cuando no es el mismo con el que se guarda (el LID en vez del
+// teléfono). Hace falta para que los avisos de lectura lleguen. Con addr
+// vacío o igual al chat, se olvida.
+func (s *Store) SetChatAddr(ctx context.Context, chatJID, addrJID string) error {
+	if s.Blocked(chatJID) || s.Blocked(addrJID) {
+		return nil
+	}
+	if addrJID == "" || addrJID == chatJID {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM chat_addr WHERE chat_jid = ?`, chatJID)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO chat_addr (chat_jid, addr_jid) VALUES (?, ?)
+		 ON CONFLICT(chat_jid) DO UPDATE SET addr_jid = excluded.addr_jid WHERE chat_addr.addr_jid <> excluded.addr_jid`,
+		chatJID, addrJID)
+	return err
+}
+
+// ChatAddr devuelve el identificador guardado con SetChatAddr, o "".
+func (s *Store) ChatAddr(ctx context.Context, chatJID string) (string, error) {
+	var addr string
+	err := s.db.QueryRowContext(ctx, `SELECT addr_jid FROM chat_addr WHERE chat_jid = ?`, chatJID).Scan(&addr)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return addr, err
 }
