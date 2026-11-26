@@ -221,6 +221,16 @@ type readGroup struct {
 	ids    []types.MessageID
 }
 
+// ReadReceiptsHidden dice si el usuario apagó las confirmaciones de
+// lectura en la privacidad de WhatsApp. En ese caso MarkRead solo marca
+// el chat como leído en sus propios dispositivos.
+func (c *Client) ReadReceiptsHidden(ctx context.Context) bool {
+	if !c.Linked() || !c.cli.IsConnected() {
+		return false
+	}
+	return c.cli.GetPrivacySettings(ctx).ReadReceipts == types.PrivacySettingNone
+}
+
 // groupBySender arma un grupo de ids por remitente, en orden de
 // aparición. En un chat directo el remitente es el propio chat.
 func groupBySender(chat types.JID, msgs []store.UnansweredRef) []readGroup {

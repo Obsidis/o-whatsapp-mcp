@@ -32,7 +32,10 @@ type fakeSender struct {
 	err     error
 	read    map[string][]string // chat -> ids marcados como leídos
 	readErr error
+	hidden  bool // confirmaciones de lectura apagadas
 }
+
+func (f *fakeSender) ReadReceiptsHidden(context.Context) bool { return f.hidden }
 
 func (f *fakeSender) MarkRead(_ context.Context, chatJID string, msgs []store.UnansweredRef) error {
 	if f.readErr != nil {
@@ -860,5 +863,18 @@ func TestNoConnectionErrorSaysWhy(t *testing.T) {
 	e = setup(t, opts{noSender: true})
 	if got := e.fail("send_message", map[string]any{"chat": "5491111111111", "text": "hola"}); strings.Contains(got, "login") {
 		t.Fatalf("no debería sugerir login: %s", got)
+	}
+}
+
+func TestMarkReadSaysWhenReceiptsAreOff(t *testing.T) {
+	e := setup(t, opts{seed: pendingSeed})
+	if out := e.ok("mark_read", map[string]any{"chat": ana}); !strings.Contains(out, "can now see the read receipts") {
+		t.Fatalf("%s", out)
+	}
+	e = setup(t, opts{seed: pendingSeed})
+	e.sender.hidden = true
+	out := e.ok("mark_read", map[string]any{"chat": ana})
+	if strings.Contains(out, "can now see") || !strings.Contains(out, "does NOT see blue ticks") {
+		t.Fatalf("debería avisar que no hay tildes azules: %s", out)
 	}
 }
