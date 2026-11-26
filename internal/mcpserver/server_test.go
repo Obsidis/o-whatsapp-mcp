@@ -539,7 +539,7 @@ func TestSendFailureIsLoggedAndReported(t *testing.T) {
 func TestSendWithoutConnection(t *testing.T) {
 	e := setup(t, opts{allowlist: "5491111111111\n", noSender: true})
 	out := e.fail("send_message", map[string]any{"chat": juan, "text": "hola"})
-	if !strings.Contains(out, "wa-mcp login") {
+	if !strings.Contains(out, "no WhatsApp connection") {
 		t.Errorf("%s", out)
 	}
 	if !strings.Contains(e.log(), `"outcome":"denied"`) {
