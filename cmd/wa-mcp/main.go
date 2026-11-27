@@ -256,49 +256,54 @@ func runServe(args []string) error {
 	g := guard.New(paths.Allowlist, paths.SendLog, *maxSends)
 
 	// stdout es del protocolo MCP: todo diagnóstico va a stderr.
-	var sender mcpserver.Sender
-	lock, ok, err := tryLock(paths.Lock)
-	switch {
-	case err != nil:
-		return err
-	case !ok:
-		// La instancia con el lock ya aplicó la lista de excluidos.
-		fmt.Fprintln(os.Stderr, "wa-mcp: another instance holds the WhatsApp connection; this one starts without sending")
-		opts.NoSenderReason = "another Claude Code session started first and holds the WhatsApp connection. " +
-			"The account is linked; do not run `wa-mcp login`. Send from that session, or close it and restart this one. " +
-			"Reading still works here"
-	default:
-		defer lock.Close()
+	media.TmpDir = filepath.Join(paths.Dir, "tmp")
+	acquire := func(ctx context.Context) (*active, error) {
+		lock, ok, err := tryLock(paths.Lock)
+		if err != nil || !ok {
+			// Sin lock no se abre la sesión: la instancia que lo tiene
+			// ya aplicó la lista de excluidos.
+			return nil, err
+		}
+		// Al tomar la conexión se vuelve a leer y aplicar la lista.
 		client, err := openLinked(ctx, paths, st)
 		if err != nil {
-			return err
+			lock.Close()
+			return nil, err
 		}
-		defer client.Close()
+		a := &active{lock: lock, client: client}
 		if !client.Linked() {
 			fmt.Fprintln(os.Stderr, "wa-mcp: no linked session; run `wa-mcp login`. Starting without a connection")
-			opts.NoSenderReason = "no WhatsApp account is linked. The user has to run `wa-mcp login` in a terminal and scan the QR code, then restart this session"
-		} else {
-			if err := client.Connect(); err != nil {
-				// Seguimos sirviendo lo que hay en disco.
-				fmt.Fprintln(os.Stderr, "wa-mcp: could not connect to WhatsApp:", err)
-				opts.NoSenderReason = "the account is linked but connecting to WhatsApp failed at startup. Check the network and restart this session"
+			a.notReady = reasonNotLinked
+			return a, nil
+		}
+		if err := client.Connect(); err != nil {
+			// Seguimos sirviendo lo que hay en disco; el cliente reintenta.
+			fmt.Fprintln(os.Stderr, "wa-mcp: could not connect to WhatsApp:", err)
+		}
+		if media.Enabled() {
+			// A pedido: la herramienta transcribe. Nada se baja ni se
+			// convierte hasta que se la llama.
+			if conv := client.NewMediaConverter(media); conv != nil {
+				a.conv = conv
 			}
-			if !opts.ReadOnly {
-				sender = client
-			}
-			if media.Enabled() {
-				media.TmpDir = filepath.Join(paths.Dir, "tmp")
-				// A pedido: la herramienta transcribe. Nada se baja ni se
-				// convierte hasta que se la llama.
-				if conv := client.NewMediaConverter(media); conv != nil {
-					opts.Media = conv
-				}
-				// En segundo plano solo si se pidió de forma explícita.
-				if *autoConvert {
-					go client.RunMedia(ctx, media)
-				}
+			// En segundo plano solo si se pidió de forma explícita.
+			if *autoConvert {
+				go client.RunMedia(ctx, media)
 			}
 		}
+		return a, nil
+	}
+	rl := &relay{}
+	defer rl.Close()
+	if err := rl.start(ctx, acquire, relayInterval); err != nil {
+		return err
+	}
+	var sender mcpserver.Sender
+	if !opts.ReadOnly {
+		sender = rl
+	}
+	if media.Enabled() {
+		opts.Media = rl
 	}
 
 	srv := mcpserver.New(st, g, sender, opts)

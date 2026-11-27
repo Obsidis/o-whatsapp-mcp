@@ -904,3 +904,72 @@ func TestPendingRepliesForOneChat(t *testing.T) {
 		t.Fatalf("grupo: %s", out)
 	}
 }
+
+// offlineSender es un Sender que avisa que no tiene conexión.
+type offlineSender struct {
+	fakeSender
+	err error
+}
+
+func (o *offlineSender) Ready() error { return o.err }
+
+func TestUnavailableSenderDoesNotSpendTheToken(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.UpsertContact(ctx, store.Contact{JID: juan, FullName: "Juan", Phone: "5491111111111"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	g := guard.New(filepath.Join(dir, "allow.txt"), filepath.Join(dir, "sends.log"), 5)
+	snd := &offlineSender{}
+	srv := New(st, g, snd, Options{})
+	ct, stt := mcp.NewInMemoryTransports()
+	ss, err := srv.Connect(ctx, stt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	call := func(args map[string]any) (string, bool) {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "send_message", Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		for _, c := range res.Content {
+			if tc, ok := c.(*mcp.TextContent); ok {
+				b.WriteString(tc.Text)
+			}
+		}
+		return b.String(), res.IsError
+	}
+	args := map[string]any{"chat": "5491111111111", "text": "hola"}
+	preview, isErr := call(args)
+	if isErr {
+		t.Fatalf("vista previa: %s", preview)
+	}
+	m := regexp.MustCompile(`[0-9a-f]{32}`).FindString(preview)
+	if m == "" {
+		t.Fatalf("sin token en la vista previa: %s", preview)
+	}
+	args["confirm"], args["confirm_token"] = true, m
+
+	// Sin conexión: se niega, explica el motivo y no gasta el token.
+	snd.err = fmt.Errorf("%w: another session holds it", ErrNoSender)
+	if out, isErr := call(args); !isErr || !strings.Contains(out, "another session holds it") || len(snd.sent) != 0 {
+		t.Fatalf("debería negarse sin enviar: %s", out)
+	}
+	// Vuelve la conexión: el mismo token todavía sirve.
+	snd.err = nil
+	if out, isErr := call(args); isErr || len(snd.sent) != 1 {
+		t.Fatalf("el token se gastó estando sin conexión: %s", out)
+	}
+}

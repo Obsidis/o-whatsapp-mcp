@@ -176,6 +176,8 @@ Todo vive en `~/.local/share/wa-mcp/`, con la carpeta en `0700` y los archivos e
 | `wa-mcp.lock` | Lock de la sesión |
 | `tmp/` | Adjuntos mientras se convierten. Vacía el resto del tiempo |
 
+**Varias sesiones a la vez.** WhatsApp permite una sola conexión por dispositivo vinculado, así que la tiene la primera sesión que abrís: sincroniza, envía, marca como leído y convierte adjuntos. Las demás pueden leer y buscar, y ven los mensajes nuevos a medida que la primera los guarda. Cuando la primera se cierra, otra toma la conexión sola en unos segundos. Los procesos no se hablan entre sí; lo único que comparten es el archivo de lock.
+
 Para excluir un chat, agregá su teléfono o JID a `blocklist.txt` y reiniciá tus sesiones de Claude Code. Sus mensajes guardados se borran y se limpia el archivo de la base. Si el servidor no entiende una línea, no arranca: así un error de tipeo nunca deja un chat expuesto.
 
 ## Riesgos que aceptás
