@@ -2,6 +2,8 @@ package wa
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -78,7 +80,22 @@ func TestConvertChatOnDemand(t *testing.T) {
 	if c.NewMediaConverter(MediaConfig{}) != nil {
 		t.Fatal("sin comandos no debería haber conversor")
 	}
-	if c.NewMediaConverter(MediaConfig{AudioCmd: sh(`echo x`)}) == nil {
+	// Al crearlo se borran los restos de una corrida interrumpida.
+	tmp := t.TempDir()
+	left := filepath.Join(tmp, "media-dl-123")
+	keep := filepath.Join(tmp, "otra-cosa")
+	for _, f := range []string{left, keep} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c.NewMediaConverter(MediaConfig{AudioCmd: sh(`echo x`), TmpDir: tmp}) == nil {
 		t.Fatal("con un comando debería haber conversor")
+	}
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Fatal("quedó un adjunto de una corrida anterior")
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatal("borró un archivo que no era suyo")
 	}
 }

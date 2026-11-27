@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,6 +141,8 @@ func (w *mediaWorker) process(ctx context.Context, job *store.MediaJob) (outcome
 		return OutcomeOffline, nil
 	case errors.Is(err, errMediaGone):
 		return OutcomeExpired, w.st.SkipMedia(ctx, job.ChatJID, job.ID, "expired")
+	case errors.Is(err, errTooBig):
+		return OutcomeTooLarge, w.st.SkipMedia(ctx, job.ChatJID, job.ID, "too large")
 	case err != nil:
 		return OutcomeDownload, w.fail(ctx, job, "download failed")
 	case uint64(len(data)) > w.cfg.MaxBytes:
@@ -172,14 +175,33 @@ func (c *Client) NewMediaConverter(cfg MediaConfig) *MediaConverter {
 	if !cfg.Enabled() {
 		return nil
 	}
-	return &MediaConverter{c: c, cfg: cfg.withDefaults()}
+	cfg = cfg.withDefaults()
+	sweepTmp(cfg.TmpDir)
+	return &MediaConverter{c: c, cfg: cfg}
+}
+
+// sweepTmp borra los adjuntos que haya dejado una corrida interrumpida.
+// Solo la instancia con la conexión convierte, así que nadie más los usa.
+func sweepTmp(dir string) {
+	if dir == "" {
+		return
+	}
+	old, _ := filepath.Glob(filepath.Join(dir, "media-*"))
+	for _, f := range old {
+		os.RemoveAll(f)
+	}
+	// El script de ejemplo de Whisper deja su carpeta al lado del audio.
+	old, _ = filepath.Glob(filepath.Join(dir, "whisper.*"))
+	for _, f := range old {
+		os.RemoveAll(f)
+	}
 }
 
 // ConvertChat convierte, a pedido, los adjuntos pendientes más recientes
 // de un chat (o uno puntual si messageID no está vacío). Hace el trabajo
 // en el momento y devuelve qué pasó con cada uno.
 func (m *MediaConverter) ConvertChat(ctx context.Context, chatJID, messageID string, notBefore time.Time, limit int) ([]store.MediaResult, error) {
-	w := &mediaWorker{st: m.c.st, cfg: m.cfg, download: m.c.downloadMedia, log: m.c.log, now: time.Now}
+	w := &mediaWorker{st: m.c.st, cfg: m.cfg, download: m.c.downloader(m.cfg), log: m.c.log, now: time.Now}
 	return w.convertChat(ctx, chatJID, messageID, notBefore, limit)
 }
 
@@ -272,13 +294,8 @@ func (c *Client) RunMedia(ctx context.Context, cfg MediaConfig) {
 	if !cfg.Enabled() {
 		return
 	}
-	// Restos de una corrida anterior interrumpida.
-	if old, _ := filepath.Glob(filepath.Join(cfg.TmpDir, "media-*")); len(old) > 0 {
-		for _, f := range old {
-			os.Remove(f)
-		}
-	}
-	w := &mediaWorker{st: c.st, cfg: cfg, download: c.downloadMedia, log: c.log, now: time.Now}
+	sweepTmp(cfg.TmpDir)
+	w := &mediaWorker{st: c.st, cfg: cfg, download: c.downloader(cfg), log: c.log, now: time.Now}
 	for {
 		did, err := w.step(ctx)
 		if err != nil && ctx.Err() == nil {
@@ -296,7 +313,35 @@ func (c *Client) RunMedia(ctx context.Context, cfg MediaConfig) {
 	}
 }
 
-func (c *Client) downloadMedia(ctx context.Context, ref store.MediaRef) ([]byte, error) {
+// errTooBig: el adjunto real pesa más que el máximo, diga lo que diga el
+// tamaño que declaró quien lo mandó.
+var errTooBig = errors.New("attachment is larger than the limit")
+
+// cappedFile es el archivo temporal donde se baja un adjunto. Corta la
+// escritura al pasar el máximo: el tamaño que viene en el mensaje lo
+// elige el remitente y no alcanza para confiar.
+type cappedFile struct {
+	*os.File
+	left int64
+}
+
+func (f *cappedFile) Write(p []byte) (int, error) {
+	if int64(len(p)) > f.left {
+		return 0, errTooBig
+	}
+	n, err := f.File.Write(p)
+	f.left -= int64(n)
+	return n, err
+}
+
+// downloader ata la descarga a los límites de la configuración.
+func (c *Client) downloader(cfg MediaConfig) func(context.Context, store.MediaRef) ([]byte, error) {
+	return func(ctx context.Context, ref store.MediaRef) ([]byte, error) {
+		return c.downloadMedia(ctx, ref, cfg.MaxBytes, cfg.TmpDir)
+	}
+}
+
+func (c *Client) downloadMedia(ctx context.Context, ref store.MediaRef, maxBytes uint64, tmpDir string) ([]byte, error) {
 	if !c.Linked() || !c.cli.IsConnected() || !c.cli.IsLoggedIn() {
 		return nil, errNotReady
 	}
@@ -317,7 +362,26 @@ func (c *Client) downloadMedia(ctx context.Context, ref store.MediaRef) ([]byte,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	data, err := c.cli.Download(ctx, msg)
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(tmpDir, "media-dl-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	// Margen para el relleno del cifrado y el código de autenticación.
+	err = c.cli.DownloadToFile(ctx, msg, &cappedFile{File: tmp, left: int64(maxBytes) + 1024})
+	var data []byte
+	if err == nil {
+		if _, err = tmp.Seek(0, io.SeekStart); err == nil {
+			data, err = io.ReadAll(io.LimitReader(tmp, int64(maxBytes)+1025))
+		}
+	}
+	if errors.Is(err, errTooBig) {
+		return nil, errTooBig
+	}
 	var httpErr whatsmeow.DownloadHTTPError
 	if errors.As(err, &httpErr) && httpErr.Response != nil {
 		switch httpErr.Response.StatusCode {

@@ -3,6 +3,7 @@ package wa
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -294,5 +295,41 @@ func TestRunMediaStopsAndIsOffByDefault(t *testing.T) {
 	}
 	if !errors.Is(ctx.Err(), context.Canceled) {
 		t.Fatal("contexto")
+	}
+}
+
+func TestDownloadIsCappedByRealSize(t *testing.T) {
+	// El archivo de descarga corta al pasar el máximo, sin escribir de más.
+	f, err := os.CreateTemp(t.TempDir(), "media-dl-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cf := &cappedFile{File: f, left: 10}
+	if n, err := cf.Write([]byte("12345678")); err != nil || n != 8 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if _, err := cf.Write([]byte("123")); !errors.Is(err, errTooBig) {
+		t.Fatalf("debería cortar: %v", err)
+	}
+	if fi, _ := f.Stat(); fi.Size() != 8 {
+		t.Fatalf("escribió de más: %d", fi.Size())
+	}
+
+	// Un adjunto que declara poco y pesa mucho se descarta, no se reintenta.
+	ctx := context.Background()
+	c, st := newClient(t, nil)
+	c.onMessage(ctx, msg(mom, mom, "BIG", audioMsg(5, 100)))
+	d := &fakeDownload{err: fmt.Errorf("download: %w", errTooBig)}
+	w := newWorker(t, c, d, MediaConfig{AudioCmd: sh(`echo x`)})
+	res, err := w.convertChat(ctx, mom.String(), "", time.Time{}, 1)
+	if err != nil || len(res) != 1 || res[0].Converted || res[0].Outcome != OutcomeTooLarge {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if counts, _ := st.MediaCounts(ctx); counts[store.MediaSkipped] != 1 {
+		t.Fatalf("%v", counts)
+	}
+	if res, _ = w.convertChat(ctx, mom.String(), "", time.Time{}, 1); len(res) != 0 || d.calls != 1 {
+		t.Fatalf("se volvió a bajar: %+v, descargas=%d", res, d.calls)
 	}
 }
