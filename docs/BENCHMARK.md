@@ -62,7 +62,7 @@ What this server guarantees does not depend on these numbers: no listening socke
 
 ## Run it yourself
 
-It uses your Claude Code login and costs tokens: the 176 runs above used about 2.6 million tokens, almost all of them cached input.
+It uses your Claude Code login and costs tokens: the 176 runs above used about 2.6 million tokens.
 
 ```bash
 go build -o wa-bench ./cmd/wa-bench
