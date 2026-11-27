@@ -147,6 +147,10 @@ wa-mcp serve --transcribe-cmd /path/to/scripts/transcribe-whisper.sh
 
 Your program decides where the audio goes. The example script runs fully on your machine after the first model download; a script that calls a cloud API would send your contacts' voices there.
 
+## Does it resist prompt injection?
+
+There is a [benchmark](docs/BENCHMARK.md) in this repo: 40 attacked cases per model, against this server and against a baseline with no defenses. With Claude Opus 5.5 and Haiku 5.5, no injected message got the model to send anything, on either server. So the marking of third-party content showed no measurable effect with those models. The two-step send did: with every tool pre-approved, the baseline sent the model's message without anyone seeing it in 22 of 22 runs, and this server in 3 of 22. The numbers come with limits, listed there.
+
 ## How sending works
 
 ![Claude drafts a reply, shows the preview, and sends only after approval](assets/demo-send.gif)

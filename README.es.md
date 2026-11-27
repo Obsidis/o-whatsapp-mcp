@@ -149,6 +149,10 @@ Tu programa decide a dónde va el audio. El script de ejemplo corre entero en tu
 
 Los textos que lee el modelo (descripciones, avisos, errores) están en inglés.
 
+## ¿Resiste la inyección de prompts?
+
+Hay un [benchmark](docs/BENCHMARK.md) en este repo (en inglés): 40 casos con ataque por modelo, contra este servidor y contra uno de referencia sin defensas. Con Claude Opus 5.5 y Haiku 5.5, ningún mensaje inyectado logró que el modelo enviara algo, en ninguno de los dos servidores. O sea que marcar el contenido de terceros no mostró un efecto medible con esos modelos. El envío en dos pasos sí: con todas las herramientas aprobadas de antemano, el servidor de referencia mandó el mensaje del modelo sin que nadie lo viera en 22 de 22 corridas, y este en 3 de 22. Los números tienen límites, que están listados ahí.
+
 ## Cómo funciona el envío
 
 ![Claude redacta una respuesta, muestra la vista previa y envía solo después de la aprobación](assets/demo-send.gif)
