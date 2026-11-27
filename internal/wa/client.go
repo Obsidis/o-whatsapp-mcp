@@ -208,6 +208,12 @@ func (c *Client) MarkRead(ctx context.Context, chatJID string, msgs []store.Unan
 	}
 	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
+	// whatsmeow decide el tipo de aviso con el ajuste de privacidad que
+	// tiene en memoria. Se vuelve a pedir para no usar uno viejo si el
+	// usuario lo cambió en el teléfono con la sesión abierta.
+	if _, err := c.cli.TryFetchPrivacySettings(ctx, true); err != nil {
+		c.log.Warnf("could not refresh privacy settings: %v", err)
+	}
 	to := c.receiptTarget(ctx, chat)
 	for _, group := range groupBySender(chat, msgs) {
 		if err := c.cli.MarkRead(ctx, group.ids, time.Now(), to, group.sender); err != nil {
