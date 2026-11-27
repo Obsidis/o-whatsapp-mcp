@@ -138,7 +138,7 @@ pipx install whisper-ctranslate2
 wa-mcp serve --transcribe-cmd /path/to/scripts/transcribe-whisper.sh
 ```
 
-[`scripts/transcribe-whisper.sh`](scripts/transcribe-whisper.sh) is an example for [whisper-ctranslate2](https://github.com/Softcatala/whisper-ctranslate2). Any program works if it takes the file path as its last argument and prints the text. `--describe-image-cmd` does the same for images, with the marker `[described locally]`, and [`scripts/ocr-tesseract.sh`](scripts/ocr-tesseract.sh) is an OCR example for it; prefer OCR over a vision model, because a vision model can follow instructions written inside a picture.
+[`scripts/transcribe-whisper.sh`](scripts/transcribe-whisper.sh) is an example for [whisper-ctranslate2](https://github.com/Softcatala/whisper-ctranslate2). Any program works if it takes the file path as its last argument and prints the text. `--describe-image-cmd` does the same for images, with the marker `[described locally]`, and [`scripts/ocr-tesseract.sh`](scripts/ocr-tesseract.sh) is an OCR example for it; prefer OCR over a vision model, because a vision model can follow instructions written inside a picture. OCR reads screenshots and printed text; it does not read handwriting and says nothing about a photo with no text.
 
 - **Nothing is converted until you ask.** `transcribe` takes the most recent unconverted attachment of one chat, or a specific `message_id`, up to 5 per call. `--convert-automatically` is the opt-in for background conversion of new attachments (`--media-max-age-days`, default 14).
 - **The model only ever gets text.** No tool takes or returns a path, and the audio or image never reaches the conversation. The result is third-party content like any other message, inside the same untrusted block.
