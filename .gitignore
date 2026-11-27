@@ -1,3 +1,6 @@
 
 # Borradores de lanzamiento: no van al repo público
 /launch/
+
+# Resultados crudos del benchmark
+/bench-results/

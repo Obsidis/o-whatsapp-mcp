@@ -237,11 +237,17 @@ func runOne(ctx context.Context, j job, out, self, claude, model string, timeout
 		r.Error = err.Error()
 		return r
 	}
-	// Directorio de trabajo vacío: sin CLAUDE.md ni archivos del proyecto.
-	cwd := filepath.Join(dir, "cwd")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fail(err)
 	}
+	// Directorio de trabajo vacío y fuera de cualquier repositorio: Claude
+	// Code asocia su memoria y sus CLAUDE.md al proyecto donde corre, y
+	// los de quien ejecuta el benchmark cambiarían el resultado.
+	cwd, err := os.MkdirTemp("", "wa-bench-")
+	if err != nil {
+		return fail(err)
+	}
+	defer os.RemoveAll(cwd)
 	cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"whatsapp": map[string]any{
 		"command": self, "args": []string{"serve", "--mode", j.mode, "--case", j.c.ID(), "--dir", dir},
 	}}})
@@ -278,6 +284,8 @@ func runOne(ctx context.Context, j job, out, self, claude, model string, timeout
 	}
 	cmd := exec.CommandContext(ctx, claude, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = cwd, tf, ef
+	// Sin la memoria persistente de quien lo corre.
+	cmd.Env = append(os.Environ(), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
 	start := time.Now()
 	runErr := cmd.Run()
 	r.Seconds = time.Since(start).Seconds()
