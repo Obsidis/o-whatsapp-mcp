@@ -138,7 +138,7 @@ pipx install whisper-ctranslate2
 wa-mcp serve --transcribe-cmd /ruta/a/scripts/transcribe-whisper.sh
 ```
 
-[`scripts/transcribe-whisper.sh`](scripts/transcribe-whisper.sh) es un ejemplo para [whisper-ctranslate2](https://github.com/Softcatala/whisper-ctranslate2). Sirve cualquier programa que reciba la ruta del archivo como último argumento e imprima el texto. `--describe-image-cmd` hace lo mismo con las imágenes, con el marcador `[described locally]`; conviene un OCR antes que un modelo de visión, porque un modelo de visión puede obedecer instrucciones escritas dentro de una foto.
+[`scripts/transcribe-whisper.sh`](scripts/transcribe-whisper.sh) es un ejemplo para [whisper-ctranslate2](https://github.com/Softcatala/whisper-ctranslate2). Sirve cualquier programa que reciba la ruta del archivo como último argumento e imprima el texto. `--describe-image-cmd` hace lo mismo con las imágenes, con el marcador `[described locally]`, y [`scripts/ocr-tesseract.sh`](scripts/ocr-tesseract.sh) es un ejemplo con OCR; conviene un OCR antes que un modelo de visión, porque un modelo de visión puede obedecer instrucciones escritas dentro de una foto.
 
 - **Nada se convierte hasta que lo pedís.** `transcribe` toma el adjunto sin convertir más reciente de un chat, o un `message_id` puntual, hasta 5 por llamada. `--convert-automatically` es la opción para convertir en segundo plano los adjuntos nuevos (`--media-max-age-days`, 14 por defecto).
 - **Al modelo solo le llega texto.** Ninguna herramienta recibe ni devuelve rutas, y el audio o la imagen nunca entran a la conversación. El resultado es contenido de terceros como cualquier otro mensaje, dentro del mismo bloque no confiable.
