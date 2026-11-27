@@ -28,6 +28,16 @@ func TestExtract(t *testing.T) {
 		{"documento", &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{FileName: proto.String("factura.pdf"), Caption: proto.String("va")}}, "[document] factura.pdf va", "document", true},
 		{"sticker", &waE2E.Message{StickerMessage: &waE2E.StickerMessage{}}, "[sticker]", "other", true},
 		{"encuesta", &waE2E.Message{PollCreationMessageV3: &waE2E.PollCreationMessage{Name: proto.String("¿asado?")}}, "[poll] ¿asado?", "other", true},
+		{"botones de empresa", &waE2E.Message{ButtonsMessage: &waE2E.ButtonsMessage{ContentText: proto.String("¿Ya es cliente?"), Buttons: []*waE2E.ButtonsMessage_Button{
+			{ButtonText: &waE2E.ButtonsMessage_Button_ButtonText{DisplayText: proto.String("Sí")}},
+			{ButtonText: &waE2E.ButtonsMessage_Button_ButtonText{DisplayText: proto.String("No")}}}}}, "¿Ya es cliente?\n[options] Sí | No", "text", true},
+		{"lista de empresa", &waE2E.Message{ListMessage: &waE2E.ListMessage{Description: proto.String("Motivo:"), Sections: []*waE2E.ListMessage_Section{{Rows: []*waE2E.ListMessage_Row{{Title: proto.String("Pedir propuesta")}}}}}}, "Motivo:\n[options] Pedir propuesta", "text", true},
+		{"interactivo native flow", &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{Body: &waE2E.InteractiveMessage_Body{Text: proto.String("Confirme")},
+			InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+				{ButtonParamsJSON: proto.String(`{"display_text":"Rever contrato"}`)}, {ButtonParamsJSON: proto.String(`roto`)}}}}}}, "Confirme\n[options] Rever contrato", "text", true},
+		{"respuesta a botón", &waE2E.Message{ButtonsResponseMessage: &waE2E.ButtonsResponseMessage{Response: &waE2E.ButtonsResponseMessage_SelectedDisplayText{SelectedDisplayText: "Sí"}}}, "Sí", "text", true},
+		{"respuesta a lista", &waE2E.Message{ListResponseMessage: &waE2E.ListResponseMessage{Title: proto.String("Pedir propuesta")}}, "Pedir propuesta", "text", true},
+		{"respuesta a plantilla", &waE2E.Message{TemplateButtonReplyMessage: &waE2E.TemplateButtonReplyMessage{SelectedDisplayText: proto.String("Dúvidas")}}, "Dúvidas", "text", true},
 		{"reacción", &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{Text: proto.String("👍")}}, "", "", false},
 		{"protocolo", &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{}}, "", "", false},
 	}

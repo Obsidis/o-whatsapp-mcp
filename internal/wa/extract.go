@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"encoding/json"
 	"strings"
 	"unicode/utf8"
 
@@ -88,6 +89,9 @@ func extractRaw(m *waE2E.Message) (text, kind string, ok bool) {
 	case m.GetContactsArrayMessage() != nil:
 		return "[contacts]", "other", true
 	}
+	if text, ok := extractInteractive(m); ok {
+		return text, "text", true
+	}
 	for _, p := range []*waE2E.PollCreationMessage{
 		m.GetPollCreationMessage(), m.GetPollCreationMessageV2(), m.GetPollCreationMessageV3(),
 		m.GetPollCreationMessageV5(), m.GetPollCreationMessageV6(),
@@ -97,4 +101,89 @@ func extractRaw(m *waE2E.Message) (text, kind string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// extractInteractive cubre los mensajes con botones y listas que mandan las
+// cuentas de empresa, y las respuestas del usuario a esos botones. Devuelve
+// el texto visible más las opciones como "[options] a | b".
+func extractInteractive(m *waE2E.Message) (string, bool) {
+	var parts, opts []string
+	add := func(ss ...string) {
+		for _, s := range ss {
+			if s = strings.TrimSpace(s); s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	opt := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			opts = append(opts, s)
+		}
+	}
+	interactive := func(im *waE2E.InteractiveMessage) {
+		add(im.GetHeader().GetTitle(), im.GetHeader().GetSubtitle(), im.GetBody().GetText(), im.GetFooter().GetText())
+		for _, b := range im.GetNativeFlowMessage().GetButtons() {
+			var p struct {
+				DisplayText string `json:"display_text"`
+				Title       string `json:"title"`
+			}
+			if json.Unmarshal([]byte(b.GetButtonParamsJSON()), &p) == nil {
+				if p.DisplayText != "" {
+					opt(p.DisplayText)
+				} else {
+					opt(p.Title)
+				}
+			}
+		}
+	}
+	switch {
+	case m.GetButtonsMessage() != nil:
+		b := m.GetButtonsMessage()
+		add(b.GetText(), b.GetContentText(), b.GetFooterText())
+		for _, x := range b.GetButtons() {
+			opt(x.GetButtonText().GetDisplayText())
+		}
+	case m.GetListMessage() != nil:
+		l := m.GetListMessage()
+		add(l.GetTitle(), l.GetDescription(), l.GetFooterText())
+		for _, sec := range l.GetSections() {
+			for _, r := range sec.GetRows() {
+				opt(r.GetTitle())
+			}
+		}
+	case m.GetTemplateMessage() != nil:
+		t := m.GetTemplateMessage()
+		h := t.GetHydratedTemplate()
+		if h == nil {
+			h = t.GetHydratedFourRowTemplate()
+		}
+		add(h.GetHydratedTitleText(), h.GetHydratedContentText(), h.GetHydratedFooterText())
+		for _, b := range h.GetHydratedButtons() {
+			opt(b.GetQuickReplyButton().GetDisplayText())
+			opt(b.GetUrlButton().GetDisplayText())
+			opt(b.GetCallButton().GetDisplayText())
+		}
+		if im := t.GetInteractiveMessageTemplate(); im != nil {
+			interactive(im)
+		}
+	case m.GetInteractiveMessage() != nil:
+		interactive(m.GetInteractiveMessage())
+	case m.GetButtonsResponseMessage() != nil:
+		add(m.GetButtonsResponseMessage().GetSelectedDisplayText())
+	case m.GetTemplateButtonReplyMessage() != nil:
+		add(m.GetTemplateButtonReplyMessage().GetSelectedDisplayText())
+	case m.GetListResponseMessage() != nil:
+		add(m.GetListResponseMessage().GetTitle())
+	case m.GetInteractiveResponseMessage() != nil:
+		add(m.GetInteractiveResponseMessage().GetBody().GetText())
+	default:
+		return "", false
+	}
+	if len(opts) > 0 {
+		parts = append(parts, "[options] "+strings.Join(opts, " | "))
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, "\n"), true
 }
