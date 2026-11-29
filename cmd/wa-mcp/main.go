@@ -178,7 +178,16 @@ func runLogin(args []string) error {
 		return err
 	}
 	if !ok {
-		return errors.New("another wa-mcp instance is using the session; close it (for example, quit Claude Code) and try again")
+		who := "another Claude Code session"
+		if h, err := readHolder(paths.Lock); err == nil && h.PID != 0 {
+			who = "the session " + h.String()
+		}
+		if fi, err := os.Stat(paths.SessionDB); err == nil && fi.Size() > 0 {
+			fmt.Printf("WhatsApp is already linked and %s is using it. You do not need to log in.\n", who)
+			fmt.Println("To link again, close that session first.")
+			return nil
+		}
+		return fmt.Errorf("%s is using the session; close it and try again", who)
 	}
 	defer lock.Close()
 
@@ -270,6 +279,9 @@ func runServe(args []string) error {
 			lock.Close()
 			return nil, err
 		}
+		if err := writeHolder(lock, holder{PID: os.Getpid(), Session: sessionName()}); err != nil {
+			fmt.Fprintln(os.Stderr, "wa-mcp: could not write the lock owner:", err)
+		}
 		a := &active{lock: lock, client: client}
 		if !client.Linked() {
 			fmt.Fprintln(os.Stderr, "wa-mcp: no linked session; run `wa-mcp login`. Starting without a connection")
@@ -293,8 +305,36 @@ func runServe(args []string) error {
 		}
 		return a, nil
 	}
-	rl := &relay{}
+	me := sessionName()
+	rl := &relay{
+		askRelease: func() (string, error) {
+			h, err := askRelease(paths.Lock, me)
+			return h.String(), err
+		},
+		holderName: func() string {
+			h, err := readHolder(paths.Lock)
+			if err != nil || h.PID == 0 || h.PID == os.Getpid() || !isWaMCP(h.PID) {
+				return ""
+			}
+			return h.String()
+		},
+	}
 	defer rl.Close()
+	// Otra sesión pide la conexión con take_over: se suelta y se sigue
+	// leyendo. La señal solo llega de procesos del mismo usuario.
+	usr1 := make(chan os.Signal, 1)
+	signal.Notify(usr1, syscall.SIGUSR1)
+	defer signal.Stop(usr1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-usr1:
+				rl.release(takeRequest(paths.Lock))
+			}
+		}
+	}()
 	if err := rl.start(ctx, acquire, relayInterval); err != nil {
 		return err
 	}
@@ -305,6 +345,7 @@ func runServe(args []string) error {
 	if media.Enabled() {
 		opts.Media = rl
 	}
+	opts.TakeOver = rl
 
 	srv := mcpserver.New(st, g, sender, opts)
 	if err := srv.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {

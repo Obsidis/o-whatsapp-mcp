@@ -81,7 +81,7 @@ wa-mcp serve --max-sends-per-minute 3
 
 ### `send_message` nunca se autoaprueba
 
-**No agregues `mcp__whatsapp__send_message` a la lista `allow`, ni uses modos que aprueban todo con este servidor conectado.** El pedido de permiso de Claude Code es el control que de verdad te protege. Todo lo demás es defensa adicional.
+**No agregues `mcp__whatsapp__send_message` a la lista `allow`, ni uses modos que aprueban todo con este servidor conectado.** El pedido de permiso de Claude Code es el control que de verdad te protege. Todo lo demás es defensa adicional. Lo mismo vale para `take_over`: dejalo en `ask`.
 
 Si querés ahorrarte los pedidos de permiso de lectura, permití solo esas herramientas y dejá el envío en `ask`:
 
@@ -180,7 +180,7 @@ Todo vive en `~/.local/share/wa-mcp/`, con la carpeta en `0700` y los archivos e
 | `wa-mcp.lock` | Lock de la sesión |
 | `tmp/` | Adjuntos mientras se convierten. Vacía el resto del tiempo |
 
-**Varias sesiones a la vez.** WhatsApp permite una sola conexión por dispositivo vinculado, así que la tiene la primera sesión que abrís: sincroniza, envía, marca como leído y convierte adjuntos. Las demás pueden leer y buscar, y ven los mensajes nuevos a medida que la primera los guarda. Cuando la primera se cierra, otra toma la conexión sola en unos segundos. Los procesos no se hablan entre sí; lo único que comparten es el archivo de lock.
+**Varias sesiones a la vez.** WhatsApp permite una sola conexión por dispositivo vinculado, así que la tiene la primera sesión que abrís: sincroniza, envía, marca como leído y convierte adjuntos. Las demás pueden leer y buscar, y ven los mensajes nuevos a medida que la primera los guarda. Cuando la primera se cierra, otra toma la conexión sola en unos segundos. Si querés mandar desde otra sesión sin cerrar la primera, la herramienta `take_over` se la pide: Claude te dice qué sesión la tiene y solo la toma con tu sí. La sesión que la tenía sigue leyendo, avisa quién se la sacó si intenta mandar y la recupera sola cuando la otra se cierra. El pedido es una señal (`SIGUSR1`) al proceso que figura en el archivo de lock, y solo se manda si ese proceso es un `wa-mcp`.
 
 Para excluir un chat, agregá su teléfono o JID a `blocklist.txt` y reiniciá tus sesiones de Claude Code. Sus mensajes guardados se borran y se limpia el archivo de la base. Si el servidor no entiende una línea, no arranca: así un error de tipeo nunca deja un chat expuesto.
 

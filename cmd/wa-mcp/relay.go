@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,8 +17,10 @@ import (
 const relayInterval = 3 * time.Second
 
 const (
-	reasonOther = "another Claude Code session holds the WhatsApp connection. The account is linked; do not run `wa-mcp login`. " +
-		"Send from that session, or close it: this one takes over by itself a few seconds later. Reading still works here"
+	reasonOther     = "another Claude Code session holds the WhatsApp connection. " + reasonOtherWhat
+	reasonOtherWhat = "The account is linked; do not run `wa-mcp login`. " +
+		"Reading still works here. To send from this session, tell the user which session holds it and ask whether to take it over; " +
+		"only with their explicit yes call take_over. Or they can close that session: this one takes over by itself a few seconds later"
 	reasonNotLinked = "no WhatsApp account is linked. The user has to run `wa-mcp login` in a terminal and scan the QR code, then restart this session"
 )
 
@@ -47,9 +50,25 @@ type acquireFunc func(ctx context.Context) (*active, error)
 // arrancan sin ella y la toman solas cuando la primera termina. No hay
 // comunicación entre procesos: el único punto en común es el lock.
 type relay struct {
-	mu  sync.RWMutex
-	cur *active
+	mu      sync.RWMutex
+	cur     *active
+	lostTo  string // quién nos sacó la conexión con take_over
+	waiting bool   // hay un goroutine esperando el lock
+
+	ctx     context.Context
+	acquire acquireFunc
+	every   time.Duration
+	acqMu   sync.Mutex // un solo acquire a la vez dentro del proceso
+
+	// askRelease le pide a quien tiene la conexión que la suelte y
+	// devuelve cómo nombrarlo. holderName describe a quién la tiene.
+	// Pueden ser nil (en tests): no hay relevo activo.
+	askRelease func() (string, error)
+	holderName func() string
 }
+
+// Cuánto espera take_over a que la otra instancia suelte el lock.
+var takeOverWait = 15 * time.Second
 
 func (r *relay) get() *active {
 	r.mu.RLock()
@@ -67,6 +86,7 @@ func (r *relay) set(a *active) {
 // intentando en segundo plano hasta que ctx termine. Un error del primer
 // intento es fatal, como cualquier otro error de arranque.
 func (r *relay) start(ctx context.Context, acquire acquireFunc, every time.Duration) error {
+	r.ctx, r.acquire, r.every = ctx, acquire, every
 	a, err := acquire(ctx)
 	if err != nil {
 		return err
@@ -76,34 +96,123 @@ func (r *relay) start(ctx context.Context, acquire acquireFunc, every time.Durat
 		return nil
 	}
 	fmt.Fprintln(os.Stderr, "wa-mcp: another instance holds the WhatsApp connection; this one will take over when it exits")
+	r.wait()
+	return nil
+}
+
+// tryTake intenta tomar el lock una vez. true si ahora la conexión es
+// de esta instancia.
+func (r *relay) tryTake() (bool, error) {
+	r.acqMu.Lock()
+	defer r.acqMu.Unlock()
+	if r.get() != nil {
+		return true, nil
+	}
+	a, err := r.acquire(r.ctx)
+	if err != nil || a == nil {
+		return false, err
+	}
+	// Si justo se está cerrando, no dejar la conexión abierta.
+	if r.ctx.Err() != nil {
+		a.close()
+		return false, r.ctx.Err()
+	}
+	r.mu.Lock()
+	r.cur, r.lostTo = a, ""
+	r.mu.Unlock()
+	return true, nil
+}
+
+// wait reintenta en segundo plano hasta tener la conexión.
+func (r *relay) wait() {
+	r.mu.Lock()
+	if r.waiting {
+		r.mu.Unlock()
+		return
+	}
+	r.waiting = true
+	r.mu.Unlock()
 	go func() {
-		t := time.NewTicker(every)
+		defer func() {
+			r.mu.Lock()
+			r.waiting = false
+			r.mu.Unlock()
+		}()
+		t := time.NewTicker(r.every)
 		defer t.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-r.ctx.Done():
 				return
 			case <-t.C:
 			}
-			a, err := acquire(ctx)
+			ok, err := r.tryTake()
 			if err != nil {
+				if r.ctx.Err() != nil {
+					return
+				}
 				fmt.Fprintln(os.Stderr, "wa-mcp: could not take over the WhatsApp connection:", err)
 				continue
 			}
-			if a == nil {
-				continue
-			}
-			// Si justo se está cerrando, no dejar la conexión abierta.
-			if ctx.Err() != nil {
-				a.close()
+			if ok {
+				fmt.Fprintln(os.Stderr, "wa-mcp: took over the WhatsApp connection")
 				return
 			}
-			r.set(a)
-			fmt.Fprintln(os.Stderr, "wa-mcp: took over the WhatsApp connection")
-			return
 		}
 	}()
-	return nil
+}
+
+// release suelta la conexión porque otra sesión la pidió con take_over, y
+// vuelve a esperar como cualquier instancia sin ella.
+func (r *relay) release(by string) {
+	r.mu.Lock()
+	a := r.cur
+	if a == nil {
+		r.mu.Unlock()
+		return
+	}
+	r.cur, r.lostTo = nil, by
+	r.mu.Unlock()
+	a.close()
+	fmt.Fprintf(os.Stderr, "wa-mcp: handed the WhatsApp connection over to %s\n", by)
+	r.wait()
+}
+
+// TakeOver le pide a la instancia que tiene la conexión que la suelte y
+// la toma. Solo se llama con el sí explícito del usuario.
+func (r *relay) TakeOver(ctx context.Context) (string, error) {
+	if a := r.get(); a != nil {
+		if a.notReady != "" {
+			return "", fmt.Errorf("this session already holds the connection, but: %s", a.notReady)
+		}
+		return "This session already holds the WhatsApp connection; nothing to do.", nil
+	}
+	if r.askRelease == nil {
+		return "", errors.New("take over is not available in this process")
+	}
+	from, err := r.askRelease()
+	if err != nil {
+		return "", err
+	}
+	deadline := time.Now().Add(takeOverWait)
+	for {
+		ok, err := r.tryTake()
+		if ok {
+			return fmt.Sprintf("Took over the WhatsApp connection from %s. That session can still read, "+
+				"and it gets the connection back by itself when this one closes.", from), nil
+		}
+		if err != nil && ctx.Err() == nil && r.ctx.Err() == nil {
+			fmt.Fprintln(os.Stderr, "wa-mcp: take over:", err)
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("%s did not release the connection within %s; ask the user to close that session", from, takeOverWait)
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func (a *active) close() {
@@ -131,11 +240,29 @@ func (r *relay) ready() (*active, error) {
 	a := r.get()
 	switch {
 	case a == nil:
-		return nil, fmt.Errorf("%w: %s", mcpserver.ErrNoSender, reasonOther)
+		return nil, fmt.Errorf("%w: %s", mcpserver.ErrNoSender, r.reasonNone())
 	case a.notReady != "":
 		return nil, fmt.Errorf("%w: %s", mcpserver.ErrNoSender, a.notReady)
 	}
 	return a, nil
+}
+
+// reasonNone explica por qué no hay conexión, nombrando a quien la tiene.
+func (r *relay) reasonNone() string {
+	r.mu.RLock()
+	lost := r.lostTo
+	r.mu.RUnlock()
+	who := ""
+	if r.holderName != nil {
+		who = r.holderName()
+	}
+	if lost != "" {
+		return fmt.Sprintf("the session %q took over the WhatsApp connection at the user's request. ", lost) + reasonOtherWhat
+	}
+	if who != "" {
+		return "another Claude Code session holds the WhatsApp connection: " + who + ". " + reasonOtherWhat
+	}
+	return reasonOther
 }
 
 // Ready lo consulta el servidor antes de gastar un token de confirmación

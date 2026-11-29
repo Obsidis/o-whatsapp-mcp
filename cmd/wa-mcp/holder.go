@@ -1,0 +1,134 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// holder es quién tiene la conexión: lo escribe en el archivo del lock la
+// instancia que lo toma, para que las demás puedan nombrarla y pedirle
+// que la suelte.
+type holder struct {
+	PID     int
+	Session string // nombre de la carpeta desde la que corre (la tarea)
+}
+
+func (h holder) String() string {
+	if h.Session == "" {
+		return fmt.Sprintf("pid %d", h.PID)
+	}
+	return fmt.Sprintf("%q (pid %d)", h.Session, h.PID)
+}
+
+// sessionName nombra a esta instancia por la carpeta desde la que la
+// arrancó Claude Code.
+func sessionName() string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(wd)
+}
+
+// writeHolder deja los datos de esta instancia en el archivo del lock,
+// que ya tiene tomado.
+func writeHolder(f *os.File, h holder) error {
+	if err := f.Truncate(0); err != nil {
+		return err
+	}
+	session := strings.ReplaceAll(h.Session, "\n", " ")
+	_, err := f.WriteAt([]byte(fmt.Sprintf("pid=%d\nsession=%s\n", h.PID, session)), 0)
+	return err
+}
+
+// readHolder lee quién tiene la conexión. PID cero: el archivo está vacío,
+// por ejemplo porque la tiene una versión vieja que no lo escribe.
+func readHolder(path string) (holder, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return holder{}, err
+	}
+	defer f.Close()
+	var h holder
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		k, v, ok := strings.Cut(sc.Text(), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "pid":
+			h.PID, _ = strconv.Atoi(v)
+		case "session":
+			h.Session = v
+		}
+	}
+	return h, sc.Err()
+}
+
+// isWaMCP confirma que pid es un wa-mcp vivo, para no mandarle una señal
+// a otro proceso que reusó el número.
+func isWaMCP(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return false
+	}
+	argv0, _, _ := strings.Cut(string(b), "\x00")
+	return filepath.Base(argv0) == "wa-mcp"
+}
+
+var errOldHolder = errors.New("the session holding the WhatsApp connection runs an older wa-mcp that cannot hand it over; " +
+	"ask the user to close that Claude Code session (or restart it) and this one takes over by itself a few seconds later")
+
+// requestPath es donde la instancia que pide el relevo deja su nombre.
+func requestPath(lockPath string) string {
+	return filepath.Join(filepath.Dir(lockPath), "takeover.req")
+}
+
+// askRelease le pide a la instancia que tiene la conexión que la suelte.
+// Devuelve a quién se la pidió.
+func askRelease(lockPath, me string) (holder, error) {
+	h, err := readHolder(lockPath)
+	if err != nil {
+		return holder{}, err
+	}
+	if h.PID == 0 {
+		return h, errOldHolder
+	}
+	if h.PID == os.Getpid() {
+		return h, errors.New("this session already holds the lock")
+	}
+	if !isWaMCP(h.PID) {
+		return h, fmt.Errorf("the lock names pid %d, which is not a running wa-mcp; try again in a few seconds", h.PID)
+	}
+	if err := os.WriteFile(requestPath(lockPath), []byte(me), 0o600); err != nil {
+		return h, err
+	}
+	if err := syscall.Kill(h.PID, syscall.SIGUSR1); err != nil {
+		return h, fmt.Errorf("could not ask %s to release the connection: %w", h, err)
+	}
+	return h, nil
+}
+
+// takeRequest lee y borra el pedido de relevo: quién lo pidió.
+func takeRequest(lockPath string) string {
+	p := requestPath(lockPath)
+	b, err := os.ReadFile(p)
+	os.Remove(p)
+	if err != nil {
+		return "another session"
+	}
+	if s := strings.TrimSpace(string(b)); s != "" {
+		return s
+	}
+	return "another session"
+}

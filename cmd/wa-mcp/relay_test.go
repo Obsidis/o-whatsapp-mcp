@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -31,6 +32,12 @@ func (f *fakeSession) Close() {
 	f.mu.Lock()
 	f.closed = true
 	f.mu.Unlock()
+}
+
+func (f *fakeSession) state() (bool, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed, len(f.sent)
 }
 
 type fakeConv struct{}
@@ -191,4 +198,132 @@ func TestRelayStartErrorsAndStates(t *testing.T) {
 	waitFor(t, "relevo tras errores", func() bool { return r.Ready() == nil })
 	cancel2()
 	r.Close()
+}
+
+func TestTakeOverMovesTheConnectionAndTellsTheOldSession(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "wa-mcp.lock")
+	s1, s2 := &fakeSession{}, &fakeSession{}
+
+	// El intervalo largo de la primera muestra que no se la vuelve a quitar
+	// enseguida a la segunda.
+	first := &relay{}
+	defer first.Close()
+	if err := first.start(ctx, lockAcquire(path, s1), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	second := &relay{
+		holderName: func() string { return `"tarea-uno" (pid 1)` },
+		// En tests no hay señales: se suelta directo.
+		askRelease: func() (string, error) {
+			go first.release("tarea-dos")
+			return `"tarea-uno" (pid 1)`, nil
+		},
+	}
+	defer second.Close()
+	if err := second.start(ctx, lockAcquire(path, s2), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Ready(); err == nil || !strings.Contains(err.Error(), "tarea-uno") ||
+		!strings.Contains(err.Error(), "take_over") {
+		t.Fatalf("debería nombrar a quien la tiene y ofrecer take_over: %v", err)
+	}
+
+	msg, err := second.TakeOver(ctx)
+	if err != nil || !strings.Contains(msg, "tarea-uno") {
+		t.Fatalf("take_over: %q %v", msg, err)
+	}
+	if closed, _ := s1.state(); second.Ready() != nil || !closed {
+		t.Fatal("la conexión no pasó a la segunda")
+	}
+	if _, err := second.SendText(ctx, "j", "hola"); err != nil {
+		t.Fatalf("envío después de take_over: %v", err)
+	}
+	// La primera ya no envía y dice quién se la sacó.
+	_, err = first.SendText(ctx, "j", "hola")
+	if !errors.Is(err, mcpserver.ErrNoSender) || !strings.Contains(err.Error(), `"tarea-dos" took over`) {
+		t.Fatalf("la sesión vieja: %v", err)
+	}
+
+	// Con la conexión, take_over no hace nada.
+	if msg, err := second.TakeOver(ctx); err != nil || !strings.Contains(msg, "already holds") {
+		t.Fatalf("%q %v", msg, err)
+	}
+}
+
+func TestTakeOverErrors(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "wa-mcp.lock")
+	first := &relay{}
+	defer first.Close()
+	if err := first.start(ctx, lockAcquire(path, &fakeSession{}), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sin relevo activo configurado.
+	r := &relay{}
+	defer r.Close()
+	if err := r.start(ctx, lockAcquire(path, &fakeSession{}), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.TakeOver(ctx); err == nil {
+		t.Fatal("sin askRelease debería fallar")
+	}
+	// La otra no suelta: se rinde a tiempo y lo dice.
+	old := takeOverWait
+	takeOverWait = 30 * time.Millisecond
+	defer func() { takeOverWait = old }()
+	r.askRelease = func() (string, error) { return "terca", nil }
+	if _, err := r.TakeOver(ctx); err == nil || !strings.Contains(err.Error(), "terca did not release") {
+		t.Fatalf("%v", err)
+	}
+	// Versión vieja que no sabe soltar.
+	r.askRelease = func() (string, error) { return "", errOldHolder }
+	if _, err := r.TakeOver(ctx); !errors.Is(err, errOldHolder) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestHolderFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wa-mcp.lock")
+	f, ok, err := tryLock(path)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if h, err := readHolder(path); err != nil || h.PID != 0 {
+		t.Fatalf("vacío: %+v %v", h, err)
+	}
+	// Una versión vieja deja el archivo vacío: no se le manda nada.
+	if _, err := askRelease(path, "yo"); !errors.Is(err, errOldHolder) {
+		t.Fatalf("%v", err)
+	}
+	if err := writeHolder(f, holder{PID: 4242, Session: "tarea\nrara"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHolder(f, holder{PID: 77, Session: "tarea-x"}); err != nil {
+		t.Fatal(err)
+	}
+	h, err := readHolder(path)
+	if err != nil || h.PID != 77 || h.Session != "tarea-x" || h.String() != `"tarea-x" (pid 77)` {
+		t.Fatalf("%+v %v", h, err)
+	}
+	// Un PID que no es wa-mcp no recibe señales.
+	if isWaMCP(os.Getpid()) || isWaMCP(0) {
+		t.Fatal("isWaMCP aceptó un proceso que no es wa-mcp")
+	}
+	if _, err := askRelease(path, "yo"); err == nil || !strings.Contains(err.Error(), "not a running wa-mcp") {
+		t.Fatalf("%v", err)
+	}
+	// El pedido de relevo se lee una vez y se borra.
+	os.WriteFile(requestPath(path), []byte("tarea-y\n"), 0o600)
+	if by := takeRequest(path); by != "tarea-y" {
+		t.Fatal(by)
+	}
+	if by := takeRequest(path); by != "another session" {
+		t.Fatal(by)
+	}
 }
