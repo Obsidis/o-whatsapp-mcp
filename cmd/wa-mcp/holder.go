@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -131,4 +132,27 @@ func takeRequest(lockPath string) string {
 		return s
 	}
 	return "another session"
+}
+
+// sessionLinked mira, sin abrir la sesión, si session.db tiene un
+// dispositivo vinculado. Un archivo con datos no alcanza: WhatsApp puede
+// desvincular el dispositivo y el archivo queda.
+func sessionLinked(path string) (bool, error) {
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var n int
+	err = db.QueryRow("SELECT count(*) FROM whatsmeow_device").Scan(&n)
+	if err != nil && strings.Contains(err.Error(), "no such table") {
+		return false, nil
+	}
+	return n > 0, err
 }

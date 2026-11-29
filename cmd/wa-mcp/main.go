@@ -178,16 +178,10 @@ func runLogin(args []string) error {
 		return err
 	}
 	if !ok {
-		who := "another Claude Code session"
-		if h, err := readHolder(paths.Lock); err == nil && h.PID != 0 {
-			who = "the session " + h.String()
+		lock, err = loginTakeLock(paths)
+		if err != nil || lock == nil {
+			return err
 		}
-		if fi, err := os.Stat(paths.SessionDB); err == nil && fi.Size() > 0 {
-			fmt.Printf("WhatsApp is already linked and %s is using it. You do not need to log in.\n", who)
-			fmt.Println("To link again, close that session first.")
-			return nil
-		}
-		return fmt.Errorf("%s is using the session; close it and try again", who)
 	}
 	defer lock.Close()
 
@@ -209,6 +203,42 @@ func runLogin(args []string) error {
 		return nil
 	}
 	return err
+}
+
+// loginTakeLock resuelve login con el lock tomado por otra sesión. Si la
+// cuenta está vinculada no hay nada que hacer. Si no, le pide la conexión
+// a esa sesión (que sin cuenta no la usa) y espera el lock. (nil, nil):
+// no hace falta login.
+func loginTakeLock(paths config.Paths) (*os.File, error) {
+	who := "another Claude Code session"
+	if h, err := readHolder(paths.Lock); err == nil && h.PID != 0 {
+		who = "the session " + h.String()
+	}
+	linked, err := sessionLinked(paths.SessionDB)
+	if err != nil {
+		return nil, fmt.Errorf("cannot check whether WhatsApp is linked: %w", err)
+	}
+	if linked {
+		fmt.Printf("WhatsApp is already linked and %s is using it. You do not need to log in.\n", who)
+		fmt.Println("To link again, close that session first.")
+		return nil, nil
+	}
+	fmt.Printf("WhatsApp is not linked. Asking %s to release the session so you can log in...\n", who)
+	if _, err := askRelease(paths.Lock, "wa-mcp login"); err != nil {
+		return nil, fmt.Errorf("%w\nClose that Claude Code session and run `wa-mcp login` again", err)
+	}
+	deadline := time.Now().Add(takeOverWait)
+	for time.Now().Before(deadline) {
+		lock, ok, err := tryLock(paths.Lock)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return lock, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("%s did not release the session; close it and run `wa-mcp login` again", who)
 }
 
 func runServe(args []string) error {

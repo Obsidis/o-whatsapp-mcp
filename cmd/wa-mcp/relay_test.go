@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -325,5 +326,37 @@ func TestHolderFile(t *testing.T) {
 	}
 	if by := takeRequest(path); by != "another session" {
 		t.Fatal(by)
+	}
+}
+
+func TestSessionLinked(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.db")
+	if ok, err := sessionLinked(path); ok || err != nil {
+		t.Fatalf("sin archivo: %v %v", ok, err)
+	}
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE other (x)"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := sessionLinked(path); ok || err != nil {
+		t.Fatalf("sin tabla: %v %v", ok, err)
+	}
+	// Desvinculado: la tabla existe, vacía, y el archivo tiene datos.
+	if _, err := db.Exec("CREATE TABLE whatsmeow_device (jid TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := sessionLinked(path); ok || err != nil {
+		t.Fatalf("desvinculado: %v %v", ok, err)
+	}
+	if _, err := db.Exec("INSERT INTO whatsmeow_device VALUES ('1@s.whatsapp.net')"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := sessionLinked(path); !ok || err != nil {
+		t.Fatalf("vinculado: %v %v", ok, err)
 	}
 }
