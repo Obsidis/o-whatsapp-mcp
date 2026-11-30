@@ -1,6 +1,6 @@
 module github.com/obsidis/o-whatsapp-mcp
 
-go 1.26.8
+go 1.26.11
 
 require (
 	github.com/mdp/qrterminal/v3 v3.2.1

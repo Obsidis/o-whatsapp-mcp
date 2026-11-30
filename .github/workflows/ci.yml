@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Una vez por semana, para enterarse de vulnerabilidades nuevas aunque
+    # no haya cambios.
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
@@ -27,3 +31,6 @@ jobs:
         run: go test -race -count=1 ./...
       - name: build
         run: CGO_ENABLED=0 go build ./cmd/wa-mcp
+      - name: govulncheck
+        if: matrix.os == 'ubuntu-latest'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
