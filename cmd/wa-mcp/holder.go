@@ -79,12 +79,8 @@ func isWaMCP(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil {
-		return false
-	}
-	argv0, _, _ := strings.Cut(string(b), "\x00")
-	return filepath.Base(argv0) == "wa-mcp"
+	name, err := processName(pid)
+	return err == nil && name == "wa-mcp"
 }
 
 var errOldHolder = errors.New("the session holding the WhatsApp connection runs an older wa-mcp that cannot hand it over; " +

@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"errors"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -326,6 +330,81 @@ func TestHolderFile(t *testing.T) {
 	}
 	if by := takeRequest(path); by != "another session" {
 		t.Fatal(by)
+	}
+}
+
+// TestHelperProcess no es un test: es el proceso que hace de otra
+// instancia en TestAskReleaseSignalsARealProcess.
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("WA_MCP_HELPER") != "1" {
+		t.Skip("solo corre como proceso auxiliar")
+	}
+	usr1 := make(chan os.Signal, 1)
+	signal.Notify(usr1, syscall.SIGUSR1)
+	os.Stdout.WriteString("ready\n")
+	select {
+	case <-usr1:
+		os.Exit(0)
+	case <-time.After(20 * time.Second):
+		os.Exit(3)
+	}
+}
+
+// Con un proceso de verdad llamado wa-mcp: se lo reconoce y le llega la
+// señal. Corre igual en Linux y en macOS, que no tiene /proc.
+func TestAskReleaseSignalsARealProcess(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "wa-mcp")
+	if err := os.WriteFile(exe, bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestHelperProcess$")
+	cmd.Env = append(os.Environ(), "WA_MCP_HELPER=1")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("el proceso auxiliar no arrancó: %q %v", line, err)
+	}
+	pid := cmd.Process.Pid
+	if !isWaMCP(pid) {
+		name, err := processName(pid)
+		t.Fatalf("no reconoció a wa-mcp: %q %v", name, err)
+	}
+
+	path := filepath.Join(dir, "wa-mcp.lock")
+	f, ok, err := tryLock(path)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := writeHolder(f, holder{PID: pid, Session: "tarea-uno"}); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := askRelease(path, "tarea-dos"); err != nil || h.PID != pid {
+		t.Fatalf("%+v %v", h, err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("la señal no llegó: %v", err)
+	}
+	if by := takeRequest(path); by != "tarea-dos" {
+		t.Fatal(by)
+	}
+	if isWaMCP(pid) {
+		t.Fatal("reconoció a un proceso que ya terminó")
 	}
 }
 
