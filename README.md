@@ -4,7 +4,7 @@
 
 A local WhatsApp MCP server for Claude Code that assumes every incoming message might be an attack.
 
-It lets Claude read and search your personal WhatsApp and send text replies you approve. It is one Go binary that speaks MCP over stdio. No HTTP server, no open ports, no file access, and no message leaves your account without a preview.
+It lets Claude read and search your personal WhatsApp and send text replies you approve. It is one Go binary that speaks MCP over stdio. No HTTP server, no open ports, no file access, and every message goes through a preview unless you put the recipient on the allowlist by hand.
 
 Leer en español: [README.es.md](README.es.md)
 
