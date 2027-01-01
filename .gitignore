@@ -2,5 +2,8 @@
 # Borradores de lanzamiento: no van al repo público
 /launch/
 
+# Configuración local de Claude Code
+/.claude/
+
 # Resultados crudos del benchmark
 /bench-results/
