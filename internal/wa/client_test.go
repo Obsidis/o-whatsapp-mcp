@@ -354,8 +354,16 @@ func TestMediaKeysAreStoredOnlyForEnabledKinds(t *testing.T) {
 	if jobs, _ := st.PendingMedia(ctx, mom.String(), "", []string{"image", "audio"}, time.Time{}, 10); len(jobs) != 1 {
 		t.Fatalf("con la conversión apagada no se guarda nada: %+v", jobs)
 	}
-	// Al apagar un tipo, lo que había quedado pendiente se descarta.
-	if err := st.DropMediaKeys(ctx, nil); err != nil {
+	// Al apagar un tipo, lo pendiente se conserva un plazo (otra sesión
+	// puede convertirlo) y después se descarta.
+	at := msg(mom, mom, "x", nil).Info.Timestamp
+	if err := st.DropMediaKeys(ctx, nil, at.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, _ := st.PendingMedia(ctx, mom.String(), "", []string{"image", "audio"}, time.Time{}, 10); len(jobs) != 1 {
+		t.Fatalf("lo reciente debería seguir pendiente: %+v", jobs)
+	}
+	if err := st.DropMediaKeys(ctx, nil, at.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if jobs, _ := st.PendingMedia(ctx, mom.String(), "", []string{"image", "audio"}, time.Time{}, 10); len(jobs) != 0 {

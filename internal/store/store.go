@@ -842,12 +842,15 @@ func (s *Store) SkipMedia(ctx context.Context, chatJID, id, reason string) error
 	return err
 }
 
-// DropMediaKeys descarta los adjuntos pendientes de los tipos que no se
-// van a convertir y borra sus datos de descarga: con la conversión
-// apagada no queda en la base nada que permita bajar un adjunto.
-func (s *Store) DropMediaKeys(ctx context.Context, keepKinds []string) error {
-	q := `UPDATE media SET status = 'skipped', error = 'conversion is off', ` + clearMediaKeys + ` WHERE status = 'pending'`
-	var args []any
+// DropMediaKeys descarta los adjuntos pendientes de los tipos que esta
+// instancia no convierte y borra sus datos de descarga, pero solo los de
+// mensajes anteriores a olderThan: otra sesión, con otra configuración,
+// puede querer convertir los recientes. Así los datos de descarga de un
+// tipo apagado no quedan guardados para siempre.
+func (s *Store) DropMediaKeys(ctx context.Context, keepKinds []string, olderThan time.Time) error {
+	q := `UPDATE media SET status = 'skipped', error = 'conversion is off', ` + clearMediaKeys + ` WHERE status = 'pending'
+  AND COALESCE((SELECT m.ts FROM messages m WHERE m.chat_jid = media.chat_jid AND m.id = media.id), 0) < ?`
+	args := []any{unix(olderThan)}
 	if len(keepKinds) > 0 {
 		q += ` AND kind NOT IN (?` + strings.Repeat(", ?", len(keepKinds)-1) + `)`
 		for _, k := range keepKinds {

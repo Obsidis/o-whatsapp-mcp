@@ -346,10 +346,11 @@ func runServe(args []string) error {
 			releaseLock(lock)
 			return nil, err
 		}
-		// Solo se guarda cómo bajar los adjuntos que se van a convertir, y
-		// lo que haya quedado de otros tipos se descarta.
+		// Solo se guarda cómo bajar los adjuntos que se van a convertir. Lo
+		// que haya quedado de otros tipos se descarta pasado el plazo: hasta
+		// entonces otra sesión puede convertirlo.
 		client.SetMediaKinds(media.Kinds())
-		if err := st.DropMediaKeys(ctx, media.Kinds()); err != nil {
+		if err := st.DropMediaKeys(ctx, media.Kinds(), time.Now().Add(-time.Duration(*mediaDays)*24*time.Hour)); err != nil {
 			client.Close()
 			releaseLock(lock)
 			return nil, err
