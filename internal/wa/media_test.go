@@ -1,13 +1,16 @@
 package wa
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -187,6 +190,32 @@ func TestMediaLimitsAndFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("al cortar por tiempo también termina lo que el comando lanzó", func(t *testing.T) {
+		c, _ := newClient(t, nil)
+		c.onMessage(ctx, msg(mom, mom, "S2", audioMsg(5, 100)))
+		pidFile := filepath.Join(t.TempDir(), "pid")
+		// Como un script que corre otro programa adentro.
+		script := `sleep 30 & echo $! > ` + pidFile + `; wait`
+		w := newWorker(t, c, &fakeDownload{data: []byte("x")}, MediaConfig{AudioCmd: sh(script), Timeout: 300 * time.Millisecond, MaxAttempts: 1})
+		w.step(ctx)
+		raw, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for syscall.Kill(pid, 0) == nil {
+			if time.Now().After(deadline) {
+				syscall.Kill(pid, syscall.SIGKILL)
+				t.Fatalf("el proceso hijo %d siguió corriendo", pid)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+
 	t.Run("el comando se cuelga: se corta por tiempo", func(t *testing.T) {
 		c, st := newClient(t, nil)
 		c.onMessage(ctx, msg(mom, mom, "S1", audioMsg(5, 100)))
@@ -305,7 +334,7 @@ func TestDownloadIsCappedByRealSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	cf := &cappedFile{File: f, left: 10}
+	cf := newCappedFile(f, 10)
 	if n, err := cf.Write([]byte("12345678")); err != nil || n != 8 {
 		t.Fatalf("%d %v", n, err)
 	}
@@ -314,6 +343,26 @@ func TestDownloadIsCappedByRealSize(t *testing.T) {
 	}
 	if fi, _ := f.Stat(); fi.Size() != 8 {
 		t.Fatalf("escribió de más: %d", fi.Size())
+	}
+	// whatsmeow escribe con io.Copy, que usa ReadFrom si el destino lo
+	// tiene: el límite vale igual por ese camino y por WriteAt.
+	f2, err := os.CreateTemp(t.TempDir(), "media-dl-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f2.Close()
+	var dst io.Writer = newCappedFile(f2, 10)
+	if _, ok := dst.(io.ReaderFrom); ok {
+		t.Fatal("cappedFile no puede ofrecer ReadFrom: saltea el límite")
+	}
+	if _, err := io.Copy(dst, bytes.NewReader(make([]byte, 1<<20))); !errors.Is(err, errTooBig) {
+		t.Fatalf("io.Copy debería cortar: %v", err)
+	}
+	if _, err := dst.(*cappedFile).WriteAt([]byte("123"), 9); !errors.Is(err, errTooBig) {
+		t.Fatalf("WriteAt debería cortar: %v", err)
+	}
+	if fi, _ := f2.Stat(); fi.Size() > 10 {
+		t.Fatalf("pasaron %d bytes con un máximo de 10", fi.Size())
 	}
 
 	// Un adjunto que declara poco y pesa mucho se descarta, no se reintenta.

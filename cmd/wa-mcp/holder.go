@@ -40,12 +40,25 @@ func sessionName() string {
 // writeHolder deja los datos de esta instancia en el archivo del lock,
 // que ya tiene tomado.
 func writeHolder(f *os.File, h holder) error {
-	if err := f.Truncate(0); err != nil {
+	session := strings.ReplaceAll(h.Session, "\n", " ")
+	b := []byte(fmt.Sprintf("pid=%d\nsession=%s\n", h.PID, session))
+	// Primero se escribe y después se recorta: quien lea en el medio
+	// nunca encuentra el archivo vacío.
+	if _, err := f.WriteAt(b, 0); err != nil {
 		return err
 	}
-	session := strings.ReplaceAll(h.Session, "\n", " ")
-	_, err := f.WriteAt([]byte(fmt.Sprintf("pid=%d\nsession=%s\n", h.PID, session)), 0)
-	return err
+	return f.Truncate(int64(len(b)))
+}
+
+// heldLock es el lock tomado. Al soltarlo borra los datos de quien lo
+// tenía, para que nadie le pida la conexión a un proceso que ya no la tiene.
+type heldLock struct{ f *os.File }
+
+func (l heldLock) Close() error { return releaseLock(l.f) }
+
+func releaseLock(f *os.File) error {
+	f.Truncate(0)
+	return f.Close()
 }
 
 // readHolder lee quién tiene la conexión. PID cero: el archivo está vacío,

@@ -61,3 +61,58 @@ func TestSeedAndSend(t *testing.T) {
 		t.Fatalf("%+v", ms)
 	}
 }
+
+func TestSeedMarksTheDatabaseAsDemo(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if ok, err := IsDemo(ctx, st); ok || err != nil {
+		t.Fatalf("una base nueva no es del demo: %v %v", ok, err)
+	}
+	// Una base con mensajes que no puso el demo no se siembra ni se marca.
+	if err := st.UpsertMessages(ctx, []store.Message{{ID: "r", ChatJID: Mom, SenderJID: Mom, TS: time.Now(), Text: "real", Kind: "text"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Seed(ctx, st, time.Now()); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("%v", err)
+	}
+	if ok, _ := IsDemo(ctx, st); ok {
+		t.Fatal("no debería quedar marcada")
+	}
+}
+
+// Una carpeta de demo creada por una versión anterior no tiene la marca.
+func TestAdoptRecognisesAnOlderDemoDatabase(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := Seed(ctx, st, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMeta(ctx, metaKey, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := Adopt(ctx, st); !ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	if ok, _ := IsDemo(ctx, st); !ok {
+		t.Fatal("debería quedar marcada")
+	}
+	// Con un chat que el demo no creó, no.
+	if err := st.SetMeta(ctx, metaKey, ""); err != nil {
+		t.Fatal(err)
+	}
+	const other = "5491111111111@s.whatsapp.net"
+	if err := st.UpsertMessages(ctx, []store.Message{{ID: "r", ChatJID: other, SenderJID: other, TS: time.Now(), Text: "real", Kind: "text"}}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := Adopt(ctx, st); ok || err != nil {
+		t.Fatalf("una base con chats de verdad no es del demo: %v %v", ok, err)
+	}
+}

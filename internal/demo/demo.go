@@ -24,6 +24,35 @@ const (
 	Climbing = "120363000000000042@g.us"
 )
 
+// metaKey marca en la base que sus datos son los inventados del demo.
+const metaKey = "demo"
+
+// IsDemo informa si la base la sembró el demo.
+func IsDemo(ctx context.Context, st *store.Store) (bool, error) {
+	v, err := st.Meta(ctx, metaKey)
+	return v == "1", err
+}
+
+// Adopt reconoce una base sembrada por una versión anterior, que no dejaba
+// la marca: si todos sus chats son los inventados del demo, la marca y
+// devuelve true. Con un solo chat de otro origen devuelve false.
+func Adopt(ctx context.Context, st *store.Store) (bool, error) {
+	if ok, err := IsDemo(ctx, st); ok || err != nil {
+		return ok, err
+	}
+	chats, err := st.ListChats(ctx, "", time.Time{}, 0)
+	if err != nil || len(chats) == 0 {
+		return false, err
+	}
+	known := map[string]bool{Me: true, Mom: true, Sofia: true, Landlord: true, Dani: true, Unknown: true, Climbing: true}
+	for _, c := range chats {
+		if !known[c.JID] {
+			return false, nil
+		}
+	}
+	return true, st.SetMeta(ctx, metaKey, "1")
+}
+
 // ErrNotEmpty se devuelve al intentar sembrar una base que ya tiene datos.
 var ErrNotEmpty = errors.New("la base ya tiene mensajes")
 
@@ -35,6 +64,9 @@ func Seed(ctx context.Context, st *store.Store, now time.Time) error {
 		return err
 	} else if len(chats) > 0 {
 		return ErrNotEmpty
+	}
+	if err := st.SetMeta(ctx, metaKey, "1"); err != nil {
+		return err
 	}
 
 	contacts := []store.Contact{

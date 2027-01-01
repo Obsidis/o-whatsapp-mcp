@@ -65,6 +65,9 @@ type Message struct {
 	// Media, si no es nil, deja anotado cómo bajar el adjunto para
 	// convertirlo a texto en esta máquina. Solo escritura.
 	Media *MediaRef
+	// Protected marca un mensaje de ver una vez o temporal: Text es solo
+	// la constancia y nada posterior puede reemplazarla. Solo escritura.
+	Protected bool
 }
 
 // MediaRef son los datos que hacen falta para bajar y descifrar un
@@ -128,6 +131,10 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migration: %w", err)
 	}
+	if err := addColumn(ctx, db, "messages", "protected", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migration: %w", err)
+	}
 	s := &Store{db: db, blocked: map[string]bool{}}
 	rows, err := db.QueryContext(ctx, `SELECT jid FROM blocked`)
 	if err != nil {
@@ -152,6 +159,38 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+// Meta devuelve un dato suelto de la base ("" si no está).
+func (s *Store) Meta(ctx context.Context, key string) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return v, err
+}
+
+// SetMeta guarda un dato suelto de la base.
+func (s *Store) SetMeta(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+// addColumn agrega una columna a una base creada por una versión anterior.
+// Los nombres son constantes del código, nunca entrada externa.
+func addColumn(ctx context.Context, db *sql.DB, table, column, def string) error {
+	var n int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := db.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+column+` `+def)
+	return err
+}
+
 const schema = `
 CREATE TABLE IF NOT EXISTS chats (
   jid          TEXT PRIMARY KEY,
@@ -173,6 +212,7 @@ CREATE TABLE IF NOT EXISTS messages (
   ts          INTEGER NOT NULL,
   text        TEXT NOT NULL DEFAULT '',
   kind        TEXT NOT NULL,
+  protected   INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (chat_jid, id)
 );
 CREATE TABLE IF NOT EXISTS blocked (
@@ -181,6 +221,10 @@ CREATE TABLE IF NOT EXISTS blocked (
 CREATE TABLE IF NOT EXISTS chat_addr (
   chat_jid  TEXT PRIMARY KEY,
   addr_jid  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meta (
+  key    TEXT PRIMARY KEY,
+  value  TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS dismissed (
   chat_jid  TEXT PRIMARY KEY,
@@ -366,6 +410,9 @@ ON CONFLICT(jid) DO UPDATE SET
 // y avanza su last_msg_at. Si el mensaje ya existe, solo se actualiza
 // cuando viene del mismo remitente: el id lo elige quien envía, así que
 // otro participante no puede pisar un mensaje ajeno repitiendo su id.
+// Un mensaje protegido (de ver una vez o temporal) no se reemplaza nunca;
+// si un mensaje ya guardado vuelve a llegar marcado como protegido, su
+// contenido se cambia por la constancia y se borra su adjunto pendiente.
 // Los mensajes de chats excluidos se descartan en silencio.
 func (s *Store) UpsertMessages(ctx context.Context, msgs []Message) error {
 	kept := make([]Message, 0, len(msgs))
@@ -392,13 +439,25 @@ func (s *Store) UpsertMessages(ctx context.Context, msgs []Message) error {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO messages (id, chat_jid, sender_jid, from_me, ts, text, kind) VALUES (?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(chat_jid, id) DO UPDATE SET text = excluded.text, kind = excluded.kind
+INSERT INTO messages (id, chat_jid, sender_jid, from_me, ts, text, kind, protected) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(chat_jid, id) DO UPDATE SET text = excluded.text, kind = excluded.kind, protected = excluded.protected
   WHERE messages.sender_jid = excluded.sender_jid AND messages.from_me = excluded.from_me
-    AND NOT EXISTS (SELECT 1 FROM media md
-                    WHERE md.chat_jid = messages.chat_jid AND md.id = messages.id AND md.status = 'done')`,
-			m.ID, m.ChatJID, m.SenderJID, m.FromMe, unix(m.TS), m.Text, m.Kind); err != nil {
+    AND messages.protected = 0
+    AND (excluded.protected = 1 OR NOT EXISTS (SELECT 1 FROM media md
+                    WHERE md.chat_jid = messages.chat_jid AND md.id = messages.id AND md.status = 'done'))`,
+			m.ID, m.ChatJID, m.SenderJID, m.FromMe, unix(m.TS), m.Text, m.Kind, m.Protected); err != nil {
 			return err
+		}
+		if m.Protected {
+			// Con la misma condición de autor: el adjunto de un mensaje
+			// protegido no se puede bajar.
+			if _, err := tx.ExecContext(ctx, `
+DELETE FROM media WHERE chat_jid = ? AND id = ?
+  AND EXISTS (SELECT 1 FROM messages WHERE chat_jid = ? AND id = ? AND sender_jid = ? AND from_me = ? AND protected = 1)`,
+				m.ChatJID, m.ID, m.ChatJID, m.ID, m.SenderJID, m.FromMe); err != nil {
+				return err
+			}
+			continue
 		}
 		if r := m.Media; r != nil && r.DirectPath != "" && len(r.MediaKey) > 0 {
 			// Solo si el mensaje guardado es de este mismo remitente: nadie
@@ -406,7 +465,7 @@ ON CONFLICT(chat_jid, id) DO UPDATE SET text = excluded.text, kind = excluded.ki
 			if _, err := tx.ExecContext(ctx, `
 INSERT INTO media (chat_jid, id, kind, direct_path, media_key, file_sha256, file_enc_sha256, file_length, mimetype, seconds)
 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-WHERE EXISTS (SELECT 1 FROM messages WHERE chat_jid = ? AND id = ? AND sender_jid = ? AND from_me = ?)
+WHERE EXISTS (SELECT 1 FROM messages WHERE chat_jid = ? AND id = ? AND sender_jid = ? AND from_me = ? AND protected = 0)
 ON CONFLICT(chat_jid, id) DO NOTHING`,
 				m.ChatJID, m.ID, r.Kind, r.DirectPath, r.MediaKey, r.FileSHA256, r.FileEncSHA256,
 				int64(r.FileLength), r.Mimetype, int64(r.Seconds),
@@ -419,10 +478,10 @@ ON CONFLICT(chat_jid, id) DO NOTHING`,
 }
 
 // UpdateMessageText aplica una edición. Solo el autor del mensaje
-// (senderJID) puede editarlo.
+// (senderJID) puede editarlo, y nunca un mensaje protegido.
 func (s *Store) UpdateMessageText(ctx context.Context, chatJID, id, senderJID, text string) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE messages SET text = ? WHERE chat_jid = ? AND id = ? AND sender_jid = ?`,
+		`UPDATE messages SET text = ? WHERE chat_jid = ? AND id = ? AND sender_jid = ? AND protected = 0`,
 		text, chatJID, id, senderJID)
 	return err
 }
@@ -558,28 +617,32 @@ type Pending struct {
 
 // PendingReplies lista los chats que esperan respuesta: aquellos donde
 // hay mensajes de otros posteriores al último mensaje del usuario. Solo
-// entran los que recibieron algo desde since. Más recientes primero.
-func (s *Store) PendingReplies(ctx context.Context, since time.Time, includeGroups bool, limit int) ([]Pending, error) {
-	return s.pendingReplies(ctx, "", since, includeGroups, limit)
+// entran los que recibieron algo desde since. Los mensajes anteriores a
+// notBefore no existen para la cuenta: ni suman ni fijan desde cuándo se
+// espera. Más recientes primero.
+func (s *Store) PendingReplies(ctx context.Context, since, notBefore time.Time, includeGroups bool, limit int) ([]Pending, error) {
+	return s.pendingReplies(ctx, "", since, notBefore, includeGroups, limit)
 }
 
 // PendingReply es PendingReplies para un solo chat, sea directo o grupo.
 // Devuelve nil si ese chat no espera respuesta.
-func (s *Store) PendingReply(ctx context.Context, chatJID string, since time.Time) (*Pending, error) {
-	ps, err := s.pendingReplies(ctx, chatJID, since, true, 1)
+func (s *Store) PendingReply(ctx context.Context, chatJID string, since, notBefore time.Time) (*Pending, error) {
+	ps, err := s.pendingReplies(ctx, chatJID, since, notBefore, true, 1)
 	if err != nil || len(ps) == 0 {
 		return nil, err
 	}
 	return &ps[0], nil
 }
 
-func (s *Store) pendingReplies(ctx context.Context, chatJID string, since time.Time, includeGroups bool, limit int) ([]Pending, error) {
+func (s *Store) pendingReplies(ctx context.Context, chatJID string, since, notBefore time.Time, includeGroups bool, limit int) ([]Pending, error) {
+	// Cero deja pasar todo: ts nunca es negativo.
+	args := []any{unix(notBefore)}
 	q := `WITH last_mine AS (
   SELECT chat_jid, MAX(ts) AS ts FROM messages WHERE from_me = 1 GROUP BY chat_jid
 ), pend AS (
   SELECT m.chat_jid, COUNT(*) AS n, MIN(m.ts) AS first_ts, MAX(m.ts) AS last_ts
   FROM messages m LEFT JOIN last_mine lm ON lm.chat_jid = m.chat_jid
-  WHERE m.from_me = 0 AND (lm.ts IS NULL OR m.ts > lm.ts)
+  WHERE m.from_me = 0 AND (lm.ts IS NULL OR m.ts > lm.ts) AND m.ts >= ?
   GROUP BY m.chat_jid
 )
 SELECT c.jid, ` + chatNameExpr + `, ` + chatNameSourceExpr + `, c.is_group, c.last_msg_at,
@@ -590,7 +653,6 @@ LEFT JOIN contacts ct ON ct.jid = c.jid
 LEFT JOIN last_mine lm ON lm.chat_jid = c.jid
 WHERE c.jid NOT IN (SELECT jid FROM blocked)
   AND p.last_ts > COALESCE((SELECT d.until_ts FROM dismissed d WHERE d.chat_jid = c.jid), 0)`
-	var args []any
 	if !since.IsZero() {
 		q += ` AND p.last_ts >= ?`
 		args = append(args, since.Unix())
@@ -777,6 +839,22 @@ func (s *Store) SkipMedia(ctx context.Context, chatJID, id, reason string) error
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE media SET status = 'skipped', error = ?, `+clearMediaKeys+` WHERE chat_jid = ? AND id = ? AND status = 'pending'`,
 		reason, chatJID, id)
+	return err
+}
+
+// DropMediaKeys descarta los adjuntos pendientes de los tipos que no se
+// van a convertir y borra sus datos de descarga: con la conversión
+// apagada no queda en la base nada que permita bajar un adjunto.
+func (s *Store) DropMediaKeys(ctx context.Context, keepKinds []string) error {
+	q := `UPDATE media SET status = 'skipped', error = 'conversion is off', ` + clearMediaKeys + ` WHERE status = 'pending'`
+	var args []any
+	if len(keepKinds) > 0 {
+		q += ` AND kind NOT IN (?` + strings.Repeat(", ?", len(keepKinds)-1) + `)`
+		for _, k := range keepKinds {
+			args = append(args, k)
+		}
+	}
+	_, err := s.db.ExecContext(ctx, q, args...)
 	return err
 }
 

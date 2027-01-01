@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 const (
@@ -101,6 +102,40 @@ func extractRaw(m *waE2E.Message) (text, kind string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// expires informa si el mensaje es temporal según su propio contenido:
+// WhatsApp lo marca con contextInfo.expiration en el mensaje, con o sin
+// el envoltorio ephemeralMessage. Recorre el tipo que venga, para no
+// depender de una lista de tipos conocidos.
+func expires(m *waE2E.Message) bool {
+	if m == nil {
+		return false
+	}
+	found := false
+	m.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		if fd.Kind() != protoreflect.MessageKind || fd.IsList() || fd.IsMap() {
+			return true
+		}
+		sub := v.Message()
+		ci := sub.Descriptor().Fields().ByName("contextInfo")
+		if ci == nil || ci.Kind() != protoreflect.MessageKind || ci.IsList() || !sub.Has(ci) {
+			return true
+		}
+		info := sub.Get(ci).Message()
+		exp := info.Descriptor().Fields().ByName("expiration")
+		if exp != nil && exp.Kind() == protoreflect.Uint32Kind && info.Get(exp).Uint() > 0 {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// viewOnce informa si el adjunto viene marcado para ver una sola vez en
+// el propio mensaje, sin el envoltorio viewOnceMessage.
+func viewOnce(m *waE2E.Message) bool {
+	return m.GetImageMessage().GetViewOnce() || m.GetVideoMessage().GetViewOnce() || m.GetAudioMessage().GetViewOnce()
 }
 
 // extractInteractive cubre los mensajes con botones y listas que mandan las

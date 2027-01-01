@@ -24,7 +24,7 @@ import (
 	"github.com/obsidis/o-whatsapp-mcp/internal/wa"
 )
 
-const usage = `wa-mcp ` + mcpserver.Version + `: local WhatsApp MCP server (stdio only, no open ports)
+var usage = `wa-mcp ` + mcpserver.Version + `: local WhatsApp MCP server (stdio only, no open ports)
 
 Usage:
   wa-mcp login [--data-dir DIR]
@@ -32,7 +32,7 @@ Usage:
 
   wa-mcp serve [--data-dir DIR] [--read-only] [--max-age-days N] [--max-sends-per-minute N]
       Syncs messages and serves MCP over stdio.
-      --read-only               do not expose send_message at all
+      --read-only               no tool that sends, marks as read or takes the connection
       --max-age-days N          only expose chats and messages from the last N days (0: no limit)
       --max-sends-per-minute N  send rate limit (default 5)
       --transcribe-cmd CMD      local program that turns a voice note into text
@@ -41,7 +41,8 @@ Usage:
       converted until that tool is called for a chat.
       CMD is a program plus fixed arguments. It gets the file path as its last
       argument and must print the text on stdout. No shell is involved: for
-      anything complex, point it at a script. The file is deleted afterwards
+      anything complex, point it at a script. CMD is split on spaces, so the
+      program path cannot contain them. The file is deleted afterwards
       and only the text is stored.
       --convert-automatically   also convert new attachments in the background (off by default)
       --media-max-age-days N    with --convert-automatically, only the last N days (default 14)
@@ -81,6 +82,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "wa-mcp:", err)
 		os.Exit(1)
 	}
+}
+
+// parseFlags rechaza argumentos sueltos. El paquete flag deja de leer en
+// el primero que no es una opción, así que uno de más apagaría en silencio
+// todo lo que viene después (por ejemplo --read-only).
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q: every option after it would be ignored. "+
+			"Options that take a value need it as a single argument", fs.Arg(0))
+	}
+	return nil
 }
 
 func dataDirFlag(fs *flag.FlagSet) *string {
@@ -164,7 +177,9 @@ func openLinked(ctx context.Context, paths config.Paths, st *store.Store) (*wa.C
 func runLogin(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
 	dir := dataDirFlag(fs)
-	fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -183,13 +198,19 @@ func runLogin(args []string) error {
 			return err
 		}
 	}
-	defer lock.Close()
+	defer releaseLock(lock)
+	if err := writeHolder(lock, holder{PID: os.Getpid(), Session: "wa-mcp login"}); err != nil {
+		fmt.Fprintln(os.Stderr, "wa-mcp: could not write the lock owner:", err)
+	}
 
 	st, err := store.Open(ctx, store.DSN(paths.MessagesDB))
 	if err != nil {
 		return err
 	}
 	defer st.Close()
+	if err := refuseDemoData(ctx, st, paths); err != nil {
+		return err
+	}
 	client, err := openLinked(ctx, paths, st)
 	if err != nil {
 		return err
@@ -250,7 +271,9 @@ func runServe(args []string) error {
 	describeCmd := fs.String("describe-image-cmd", "", "local program that turns an image into text")
 	mediaDays := fs.Int("media-max-age-days", 14, "with --convert-automatically, only the last N days")
 	autoConvert := fs.Bool("convert-automatically", false, "also convert new attachments in the background")
-	fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	if *maxSends < 1 {
 		return errors.New("--max-sends-per-minute must be at least 1")
 	}
@@ -271,8 +294,14 @@ func runServe(args []string) error {
 		if len(argv) == 0 {
 			continue
 		}
-		if _, err := exec.LookPath(argv[0]); err != nil {
+		found, err := exec.LookPath(argv[0])
+		if err != nil {
 			return fmt.Errorf("cannot find the program %q: %w", argv[0], err)
+		}
+		// El programa corre desde otra carpeta: la ruta queda absoluta
+		// para que sea el mismo que se encontró acá.
+		if argv[0], err = filepath.Abs(found); err != nil {
+			return err
 		}
 	}
 
@@ -292,6 +321,9 @@ func runServe(args []string) error {
 		return err
 	}
 	defer st.Close()
+	if err := refuseDemoData(ctx, st, paths); err != nil {
+		return err
+	}
 	g := guard.New(paths.Allowlist, paths.SendLog, *maxSends)
 
 	// stdout es del protocolo MCP: todo diagnóstico va a stderr.
@@ -303,16 +335,26 @@ func runServe(args []string) error {
 			// ya aplicó la lista de excluidos.
 			return nil, err
 		}
-		// Al tomar la conexión se vuelve a leer y aplicar la lista.
-		client, err := openLinked(ctx, paths, st)
-		if err != nil {
-			lock.Close()
-			return nil, err
-		}
+		// Apenas se toma el lock, para que las demás nombren bien a quien
+		// lo tiene mientras esta abre la sesión.
 		if err := writeHolder(lock, holder{PID: os.Getpid(), Session: sessionName()}); err != nil {
 			fmt.Fprintln(os.Stderr, "wa-mcp: could not write the lock owner:", err)
 		}
-		a := &active{lock: lock, client: client}
+		// Al tomar la conexión se vuelve a leer y aplicar la lista.
+		client, err := openLinked(ctx, paths, st)
+		if err != nil {
+			releaseLock(lock)
+			return nil, err
+		}
+		// Solo se guarda cómo bajar los adjuntos que se van a convertir, y
+		// lo que haya quedado de otros tipos se descarta.
+		client.SetMediaKinds(media.Kinds())
+		if err := st.DropMediaKeys(ctx, media.Kinds()); err != nil {
+			client.Close()
+			releaseLock(lock)
+			return nil, err
+		}
+		a := &active{lock: heldLock{lock}, client: client}
 		if !client.Linked() {
 			fmt.Fprintln(os.Stderr, "wa-mcp: no linked session; run `wa-mcp login`. Starting without a connection")
 			a.notReady = reasonNotLinked
@@ -330,7 +372,10 @@ func runServe(args []string) error {
 			}
 			// En segundo plano solo si se pidió de forma explícita.
 			if *autoConvert {
-				go client.RunMedia(ctx, media)
+				// Termina cuando esta instancia suelta la conexión.
+				mctx, cancel := context.WithCancel(ctx)
+				a.stop = cancel
+				go client.RunMedia(mctx, media)
 			}
 		}
 		return a, nil
@@ -384,6 +429,19 @@ func runServe(args []string) error {
 	return nil
 }
 
+// refuseDemoData impide usar con una cuenta real una carpeta sembrada por
+// el demo: mezclaría chats inventados con los de verdad.
+func refuseDemoData(ctx context.Context, st *store.Store, paths config.Paths) error {
+	ok, err := demo.IsDemo(ctx, st)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return fmt.Errorf("%s holds demo data: use a different --data-dir for a real account", paths.Dir)
+	}
+	return nil
+}
+
 // sameDir compara dos carpetas resolviendo enlaces simbólicos.
 func sameDir(a, b string) bool {
 	ra, errA := filepath.EvalSymlinks(a)
@@ -399,9 +457,15 @@ func sameDir(a, b string) bool {
 func runDemo(args []string) error {
 	fs := flag.NewFlagSet("demo", flag.ExitOnError)
 	real, _ := config.DefaultDir()
-	dir := fs.String("data-dir", real+"-demo", "demo data directory")
+	def := ""
+	if real != "" {
+		def = real + "-demo"
+	}
+	dir := fs.String("data-dir", def, "demo data directory")
 	rf := addReadFlags(fs)
-	fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	opts, err := rf.options()
 	if err != nil {
 		return err
@@ -436,7 +500,14 @@ func runDemo(args []string) error {
 	case err == nil:
 		fmt.Fprintln(os.Stderr, "wa-mcp: demo data created in", paths.Dir)
 	case errors.Is(err, demo.ErrNotEmpty):
-		// Ya estaba sembrada: se reutiliza.
+		// Ya estaba sembrada: se reutiliza, pero solo si la sembró el
+		// demo. Una base con mensajes de verdad no se sirve ni se toca.
+		if ok, err := demo.Adopt(ctx, st); err != nil {
+			return err
+		} else if !ok {
+			return fmt.Errorf("%s holds messages that the demo did not create: the demo only runs on its own data. "+
+				"Use another --data-dir", paths.Dir)
+		}
 	default:
 		return err
 	}

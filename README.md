@@ -41,7 +41,7 @@ One of the demo chats is an unknown number trying a prompt injection. This is wh
 
 ## Install
 
-Linux and macOS. Needs Go 1.26 or newer, no CGO. Prebuilt binaries are attached to each release.
+Linux and macOS. Needs Go 1.26.12 or newer, no CGO. Prebuilt binaries are attached to each release.
 
 ```sh
 git clone https://github.com/obsidis/o-whatsapp-mcp
@@ -110,15 +110,16 @@ If you want to skip the prompts for reading, allow only the read tools and keep 
 | `search_contacts(query)` | Contacts by name, phone number or JID |
 | `pending_replies(since?, include_groups?, limit?, chat?)` | Chats waiting for your reply, with how long they have waited and the latest unanswered messages |
 | `dismiss_pending(chat)` | Removes a chat from the pending list without answering. Local only, nothing changes in WhatsApp |
-| `transcribe(chat, message_id?, limit?)` | Turns voice notes of one chat into text on your machine. Only present when you configure a transcriber |
+| `transcribe(chat, message_id?, limit?)` | Turns voice notes (and images) of one chat into text on your machine. Only present with `--transcribe-cmd` or `--describe-image-cmd` |
 | `mark_read(chat)` | Marks a chat as read in WhatsApp. The other person sees the read receipts |
 | `send_message(chat, text, confirm?, confirm_token?)` | Sends a text message. Recipient must be a phone number or JID |
+| `take_over(confirm?)` | Asks the session that holds the WhatsApp connection to hand it to this one. See "Several sessions at once" |
 
-`mark_read` and `send_message` act on your real account, so keep both on `ask` in your permissions. `dismiss_pending` only changes a local list, and the chat comes back when a new message arrives.
+`mark_read`, `send_message` and `take_over` act on your real account, so keep them on `ask` in your permissions. `dismiss_pending` only changes a local list, and the chat comes back when a new message arrives.
 
 `pending_replies` answers "who do I owe a reply?". It lists the chats where someone wrote after your last message, direct chats from the last 7 days by default. It is a heuristic computed from the local database: reactions and calls do not count as replies, and it cannot know that a message needs no answer.
 
-For reading, `chat` accepts a JID, a phone number with country code, or a chat name. An ambiguous name fails and lists the candidates. `limit` defaults to 50 and is capped at 200.
+For reading, `chat` accepts a JID, a phone number with country code, or a chat name. An ambiguous name fails and lists the candidates, and so does a name that someone else chose when it competes with a contact you saved. `limit` defaults to 50 and is capped at 200, except in `pending_replies` (20, capped at 50) and `transcribe` (1, capped at 5).
 
 Out of scope: sending files, audio or media, and reading files from disk. Received media is stored as a marker such as `[image]` or `[voice note]` plus its caption, unless you turn on the conversion below.
 
@@ -138,11 +139,11 @@ pipx install whisper-ctranslate2
 wa-mcp serve --transcribe-cmd /path/to/scripts/transcribe-whisper.sh
 ```
 
-[`scripts/transcribe-whisper.sh`](scripts/transcribe-whisper.sh) is an example for [whisper-ctranslate2](https://github.com/Softcatala/whisper-ctranslate2). Any program works if it takes the file path as its last argument and prints the text. `--describe-image-cmd` does the same for images, with the marker `[described locally]`, and [`scripts/ocr-tesseract.sh`](scripts/ocr-tesseract.sh) is an OCR example for it; prefer OCR over a vision model, because a vision model can follow instructions written inside a picture. OCR reads screenshots and printed text; it does not read handwriting and says nothing about a photo with no text.
+[`scripts/transcribe-whisper.sh`](scripts/transcribe-whisper.sh) is an example for [whisper-ctranslate2](https://github.com/Softcatala/whisper-ctranslate2). Any program works if it takes the file path as its last argument and prints the text. The option is split on spaces into a program and fixed arguments, with no quoting, so the path of the program cannot contain spaces. `--describe-image-cmd` does the same for images, with the marker `[described locally]`, and [`scripts/ocr-tesseract.sh`](scripts/ocr-tesseract.sh) is an OCR example for it; prefer OCR over a vision model, because a vision model can follow instructions written inside a picture. OCR reads screenshots and printed text; it does not read handwriting and says nothing about a photo with no text.
 
 - **Nothing is converted until you ask.** `transcribe` takes the most recent unconverted attachment of one chat, or a specific `message_id`, up to 5 per call. `--convert-automatically` is the opt-in for background conversion of new attachments (`--media-max-age-days`, default 14).
 - **The model only ever gets text.** No tool takes or returns a path, and the audio or image never reaches the conversation. The result is third-party content like any other message, inside the same untrusted block.
-- **The file is temporary.** It is written to a private `tmp/` folder inside the data directory and deleted when your program exits. The program runs without a shell, with a 5 minute timeout.
+- **The file is temporary.** It is written to a private `tmp/` folder inside the data directory and deleted when your program exits. The program runs without a shell, with a 5 minute timeout that also stops anything it started.
 - **Limits.** 25 MB per file, 15 minutes per voice note. View-once and disappearing attachments are never downloaded. WhatsApp deletes old media from its servers, so old attachments can fail.
 
 Your program decides where the audio goes. The example script runs fully on your machine after the first model download; a script that calls a cloud API would send your contacts' voices there.
@@ -162,7 +163,7 @@ There is a [benchmark](docs/BENCHMARK.md) in this repo: 40 attacked cases per mo
 
 The token guarantees that what gets sent is what went through the preview. It does not prove a person read it, because a model can make both calls by itself. That proof is Claude Code's permission prompt, which is why you must not auto-approve it.
 
-Every attempt, including refused ones, is appended to `sends.log` with the recipient, the time, the outcome and a SHA-256 of the text.
+Every attempt, including refused ones, is appended to `sends.log` with the recipient, the time, the outcome and a SHA-256 of the text. A send is logged before it goes out (`authorized`) and again with its result; if the log cannot be written, nothing is sent.
 
 ## Your data
 
@@ -175,8 +176,9 @@ Everything lives in `~/.local/share/wa-mcp/`, directory `0700`, files `0600`, fi
 | `allowlist.txt` | Recipients that skip the confirmation step |
 | `blocklist.txt` | Chats that are never stored, returned or sent to |
 | `sends.log` | One JSON line per send attempt |
-| `wa-mcp.lock` | Session lock |
-| `tmp/` | Attachments while they are being converted. Empty the rest of the time |
+| `wa-mcp.lock` | Session lock. Holds the process ID and the folder name of the session that has the connection |
+| `takeover.req` | Exists for a moment while one session asks another for the connection |
+| `tmp/` | Attachments while they are being converted. Created on the first conversion, empty the rest of the time |
 
 **Several sessions at once.** WhatsApp allows one connection per linked device, so the first session you open holds it: it syncs, sends, marks as read and converts attachments. Other sessions can read and search, and see new messages as the first one stores them. When the first one closes, one of the others takes the connection over by itself within a few seconds. To send from another session without closing the first, the `take_over` tool asks for it: Claude tells you which session holds the connection and only takes it with your yes. The session that had it keeps reading, says who took it if it tries to send, and gets it back by itself when the other one closes. The request is a signal (`SIGUSR1`) to the process named in the lock file, sent only if that process is a `wa-mcp`.
 

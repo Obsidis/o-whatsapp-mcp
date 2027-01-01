@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -437,5 +438,47 @@ func TestSessionLinked(t *testing.T) {
 	}
 	if ok, err := sessionLinked(path); !ok || err != nil {
 		t.Fatalf("vinculado: %v %v", ok, err)
+	}
+}
+
+// Un argumento suelto corta la lectura de opciones: lo que viene después
+// (por ejemplo --read-only) se perdería sin aviso.
+func TestStrayArgumentIsRejected(t *testing.T) {
+	parse := func(args ...string) (bool, error) {
+		fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+		fs.String("transcribe-cmd", "", "")
+		ro := fs.Bool("read-only", false, "")
+		err := parseFlags(fs, args)
+		return *ro, err
+	}
+	if ro, err := parse("--transcribe-cmd", "/x/t.sh", "--read-only"); err != nil || !ro {
+		t.Fatalf("%v %v", ro, err)
+	}
+	if _, err := parse("--transcribe-cmd", "/x/t.sh", "es", "--read-only"); err == nil || !strings.Contains(err.Error(), `"es"`) {
+		t.Fatalf("debería rechazar el argumento suelto: %v", err)
+	}
+}
+
+func TestHolderIsClearedOnRelease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wa-mcp.lock")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHolder(f, holder{PID: 4242, Session: "una sesión con nombre largo"}); err != nil {
+		t.Fatal(err)
+	}
+	// Uno más corto no deja restos del anterior.
+	if err := writeHolder(f, holder{PID: 7, Session: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "pid=7\nsession=x\n" {
+		t.Fatalf("%q", b)
+	}
+	if err := releaseLock(f); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); len(b) != 0 {
+		t.Fatalf("al soltar el lock no debería quedar a quién pedirle la conexión: %q", b)
 	}
 }

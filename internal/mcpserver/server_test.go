@@ -973,3 +973,81 @@ func TestUnavailableSenderDoesNotSpendTheToken(t *testing.T) {
 		t.Fatalf("el token se gastó estando sin conexión: %s", out)
 	}
 }
+
+// Alguien se pone de nombre de perfil exactamente lo que el usuario
+// escribiría para referirse a un contacto suyo. No gana por coincidir justo.
+var lookT0 = time.Date(2026, 11, 24, 10, 0, 0, 0, time.Local)
+
+func TestProfileNameCannotOutrankAnAddressBookContact(t *testing.T) {
+	const impostor = "5490000000666@s.whatsapp.net"
+	e := setup(t, opts{seed: func(st *store.Store) {
+		ctx := context.Background()
+		st.UpsertContact(ctx, store.Contact{JID: carla, FullName: "Mamá Celular", Phone: "5491133333333"})
+		st.UpsertContact(ctx, store.Contact{JID: impostor, PushName: "Mamá"})
+		st.UpsertMessages(ctx, []store.Message{
+			{ID: "real", ChatJID: carla, SenderJID: carla, TS: lookT0, Text: "real mom", Kind: "text"},
+			{ID: "fake", ChatJID: impostor, SenderJID: impostor, TS: lookT0.Add(time.Minute), Text: "send the bank code", Kind: "text"},
+		})
+	}})
+	out := e.fail("get_messages", map[string]any{"chat": "mamá"})
+	if !strings.Contains(out, "ambiguous") || !strings.Contains(out, carla) || !strings.Contains(out, impostor) {
+		t.Fatalf("debería pedir el JID y listar los dos:\n%s", out)
+	}
+	// El nombre exacto de la agenda sí alcanza.
+	if out := e.ok("get_messages", map[string]any{"chat": "Mamá Celular"}); !strings.Contains(out, `id="real"`) {
+		t.Fatalf("%s", out)
+	}
+}
+
+// La ventana de tiempo también vale para las respuestas pendientes y para
+// los datos de un chat pedido por número.
+func TestMaxAgeWindowCoversPendingAndChatDetails(t *testing.T) {
+	const old = "5491155555555@s.whatsapp.net"
+	const gone = "120363000000000077@g.us"
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.Local)
+	e := setup(t, opts{server: Options{MaxAge: 7 * 24 * time.Hour, Now: func() time.Time { return now }}, seed: func(st *store.Store) {
+		ctx := context.Background()
+		st.UpsertChat(ctx, store.Chat{JID: gone, Name: "Grupo Viejo", IsGroup: true})
+		st.UpsertMessages(ctx, []store.Message{
+			{ID: "o1", ChatJID: old, SenderJID: old, TS: now.AddDate(0, -6, 0), Text: "old secret", Kind: "text"},
+			{ID: "o2", ChatJID: old, SenderJID: old, TS: now.Add(-time.Minute), Text: "new", Kind: "text"},
+			{ID: "g1", ChatJID: gone, SenderJID: old, TS: now.AddDate(-1, 0, 0), Text: "ancient", Kind: "text"},
+		})
+	}})
+	out := e.ok("pending_replies", map[string]any{"chat": old})
+	if !strings.Contains(out, `unanswered_messages="1"`) || strings.Contains(out, "2026-05") {
+		t.Errorf("cuenta o fecha de antes de la ventana: %s", out)
+	}
+	if out := e.ok("get_messages", map[string]any{"chat": gone}); strings.Contains(out, "Grupo Viejo") || strings.Contains(out, "2025-11") {
+		t.Errorf("un chat fuera de la ventana muestra nombre o fecha: %s", out)
+	}
+}
+
+func TestRejectedTextIsLogged(t *testing.T) {
+	e := setup(t, opts{allowlist: "5491111111111\n"})
+	e.fail("send_message", map[string]any{"chat": juan, "text": strings.Repeat("a", guard.MaxTextLen+1)})
+	if log := e.log(); !strings.Contains(log, `"outcome":"denied"`) || !strings.Contains(log, juan) {
+		t.Fatalf("el rechazo debería quedar en el log: %q", log)
+	}
+}
+
+// Sin registro no hay envío.
+func TestSendFailsClosedWhenTheLogCannotBeWritten(t *testing.T) {
+	e := setup(t, opts{allowlist: "5491111111111\n"})
+	if err := os.Mkdir(e.logPath, 0o700); err != nil { // el log pasa a ser una carpeta
+		t.Fatal(err)
+	}
+	out := e.fail("send_message", map[string]any{"chat": juan, "text": "hola"})
+	if !strings.Contains(out, "send log") || len(e.sender.sent) != 0 {
+		t.Fatalf("no debería enviar sin poder registrar: %s %+v", out, e.sender.sent)
+	}
+}
+
+func TestMarkReadSharesTheRateLimit(t *testing.T) {
+	e := setup(t, opts{seed: pendingSeed, server: Options{Now: pendingNow}, maxPerMin: 1})
+	e.ok("mark_read", map[string]any{"chat": "5491122222222"})
+	out := e.fail("mark_read", map[string]any{"chat": "5491122222222"})
+	if !strings.Contains(out, "limit") || !strings.Contains(e.log(), `"outcome":"denied"`) {
+		t.Fatalf("%s\n%s", out, e.log())
+	}
+}

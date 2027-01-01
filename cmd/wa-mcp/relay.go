@@ -39,6 +39,7 @@ type active struct {
 	client   waSession
 	conv     mcpserver.MediaConverter
 	notReady string // con el lock pero sin poder usar WhatsApp: por qué
+	stop     func() // frena el trabajo en segundo plano de esta conexión
 }
 
 // acquireFunc intenta tomar la conexión. (nil, nil): la tiene otra
@@ -136,7 +137,13 @@ func (r *relay) wait() {
 		defer func() {
 			r.mu.Lock()
 			r.waiting = false
+			lost := r.cur == nil
 			r.mu.Unlock()
+			// Si la conexión se soltó justo después de tomarla, el pedido
+			// de volver a esperar encontró esta espera todavía marcada.
+			if lost && r.ctx.Err() == nil {
+				r.wait()
+			}
 		}()
 		t := time.NewTicker(r.every)
 		defer t.Stop()
@@ -216,6 +223,9 @@ func (r *relay) TakeOver(ctx context.Context) (string, error) {
 }
 
 func (a *active) close() {
+	if a.stop != nil {
+		a.stop()
+	}
 	if a.client != nil {
 		a.client.Close()
 	}

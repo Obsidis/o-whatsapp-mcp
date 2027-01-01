@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -553,7 +554,7 @@ func TestPendingReplies(t *testing.T) {
 		{ID: "c1", ChatJID: carla, SenderJID: carla, TS: t0.Add(5 * time.Minute), Text: "hola, soy Carla", Kind: "text"},
 	}))
 
-	ps, err := s.PendingReplies(ctx, time.Time{}, false, 0)
+	ps, err := s.PendingReplies(ctx, time.Time{}, time.Time{}, false, 0)
 	must(err)
 	if len(ps) != 2 || ps[0].Chat.JID != ana || ps[1].Chat.JID != carla {
 		t.Fatalf("esperaba ana y carla, en ese orden: %+v", ps)
@@ -566,28 +567,28 @@ func TestPendingReplies(t *testing.T) {
 	}
 
 	// Con grupos entra familia, donde nunca escribí.
-	ps, err = s.PendingReplies(ctx, time.Time{}, true, 0)
+	ps, err = s.PendingReplies(ctx, time.Time{}, time.Time{}, true, 0)
 	must(err)
 	if len(ps) != 3 || ps[1].Chat.JID != carla || ps[2].Chat.JID != familia || ps[2].Unanswered != 2 {
 		t.Fatalf("con grupos: %+v", ps)
 	}
 
 	// since deja afuera lo que no tuvo actividad reciente.
-	ps, _ = s.PendingReplies(ctx, t0.Add(25*time.Minute), true, 0)
+	ps, _ = s.PendingReplies(ctx, t0.Add(25*time.Minute), time.Time{}, true, 0)
 	if len(ps) != 1 || ps[0].Chat.JID != ana {
 		t.Fatalf("since: %+v", ps)
 	}
 
 	// Contestar saca el chat de la lista.
 	must(s.UpsertMessages(ctx, []Message{{ID: "a4", ChatJID: ana, SenderJID: "me", FromMe: true, TS: t0.Add(40 * time.Minute), Text: "a las 9", Kind: "text"}}))
-	ps, _ = s.PendingReplies(ctx, time.Time{}, false, 0)
+	ps, _ = s.PendingReplies(ctx, time.Time{}, time.Time{}, false, 0)
 	if len(ps) != 1 || ps[0].Chat.JID != carla {
 		t.Fatalf("después de contestar: %+v", ps)
 	}
 
 	// Un chat excluido no aparece.
 	must(s.SetBlocklist(ctx, []string{carla}))
-	if ps, _ = s.PendingReplies(ctx, time.Time{}, false, 0); len(ps) != 0 {
+	if ps, _ = s.PendingReplies(ctx, time.Time{}, time.Time{}, false, 0); len(ps) != 0 {
 		t.Fatalf("chat excluido: %+v", ps)
 	}
 }
@@ -624,7 +625,7 @@ func TestDismissPendingAndUnanswered(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("descartados: %d", n)
 	}
-	if ps, _ := s.PendingReplies(ctx, time.Time{}, false, 0); len(ps) != 0 {
+	if ps, _ := s.PendingReplies(ctx, time.Time{}, time.Time{}, false, 0); len(ps) != 0 {
 		t.Fatalf("ana debería haber salido: %+v", ps)
 	}
 	// Descartar no borra mensajes.
@@ -637,7 +638,7 @@ func TestDismissPendingAndUnanswered(t *testing.T) {
 
 	// Un mensaje nuevo la trae de vuelta, con todo lo que sigue sin contestar.
 	must(s.UpsertMessages(ctx, []Message{{ID: "a4", ChatJID: ana, SenderJID: ana, TS: t0.Add(40 * time.Minute), Text: "¿y?", Kind: "text"}}))
-	ps, _ := s.PendingReplies(ctx, time.Time{}, false, 0)
+	ps, _ := s.PendingReplies(ctx, time.Time{}, time.Time{}, false, 0)
 	if len(ps) != 1 || ps[0].Chat.JID != ana || ps[0].Unanswered != 3 {
 		t.Fatalf("debería volver: %+v", ps)
 	}
@@ -649,5 +650,108 @@ func TestDismissPendingAndUnanswered(t *testing.T) {
 	}
 	if refs, _ := s.UnansweredMessages(ctx, ana, 0); len(refs) != 0 {
 		t.Errorf("excluido: %+v", refs)
+	}
+}
+
+func TestProtectedMessageIsNeverReplaced(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	const placeholder = "[disappearing message, content not stored]"
+	ref := &MediaRef{Kind: "image", DirectPath: "/v/x", MediaKey: []byte("0123456789abcdef0123456789abcdef")}
+	put := func(m Message) {
+		t.Helper()
+		m.ChatJID, m.SenderJID, m.TS = juan, juan, t0
+		if err := s.UpsertMessages(ctx, []Message{m}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := func(id string) string {
+		t.Helper()
+		ms, err := s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range ms {
+			if m.ID == id {
+				return m.Text
+			}
+		}
+		return ""
+	}
+	// Protegido primero: ni una reentrega, ni una edición, ni un adjunto lo pisan.
+	put(Message{ID: "p1", Text: placeholder, Kind: "other", Protected: true})
+	put(Message{ID: "p1", Text: "secreto", Kind: "image", Media: ref})
+	if err := s.UpdateMessageText(ctx, juan, "p1", juan, "secreto editado"); err != nil {
+		t.Fatal(err)
+	}
+	if got := text("p1"); got != placeholder {
+		t.Fatalf("p1 = %q", got)
+	}
+	// Común primero y protegido después: se reemplaza y se borra el adjunto.
+	put(Message{ID: "p2", Text: "[image] secreto", Kind: "image", Media: ref})
+	put(Message{ID: "p2", Text: placeholder, Kind: "other", Protected: true})
+	if got := text("p2"); got != placeholder {
+		t.Fatalf("p2 = %q", got)
+	}
+	// Otro participante no puede usar la marca para tapar un mensaje ajeno.
+	put(Message{ID: "p3", Text: "de juan", Kind: "text"})
+	if err := s.UpsertMessages(ctx, []Message{{ID: "p3", ChatJID: juan, SenderJID: ana, TS: t0, Text: placeholder, Kind: "other", Protected: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := text("p3"); got != "de juan" {
+		t.Fatalf("p3 = %q", got)
+	}
+	jobs, err := s.PendingMedia(ctx, juan, "", []string{"image", "audio"}, time.Time{}, 10)
+	if err != nil || len(jobs) != 0 {
+		t.Fatalf("quedaron datos de descarga: %+v %v", jobs, err)
+	}
+}
+
+func TestPendingRepliesIgnoreMessagesBeforeTheWindow(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	old, recent := t0.AddDate(0, -6, 0), t0
+	if err := s.UpsertMessages(ctx, []Message{
+		{ID: "o1", ChatJID: juan, SenderJID: juan, TS: old, Text: "viejo", Kind: "text"},
+		{ID: "o2", ChatJID: juan, SenderJID: juan, TS: recent, Text: "nuevo", Kind: "text"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := s.PendingReplies(ctx, time.Time{}, recent.Add(-time.Hour), false, 0)
+	if err != nil || len(ps) != 1 {
+		t.Fatalf("%+v %v", ps, err)
+	}
+	if ps[0].Unanswered != 1 || !ps[0].WaitingSince.Equal(recent) {
+		t.Fatalf("lo anterior a la ventana no cuenta: %+v", ps[0])
+	}
+}
+
+func TestMetaAndOldDatabasesGetTheNewColumn(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "messages.db")
+	s, err := Open(ctx, DSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.Meta(ctx, "k"); v != "" || err != nil {
+		t.Fatalf("%q %v", v, err)
+	}
+	if err := s.SetMeta(ctx, "k", "1"); err != nil {
+		t.Fatal(err)
+	}
+	// Una base creada por una versión anterior no tiene la columna.
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE messages DROP COLUMN protected`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(ctx, DSN(path)); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if v, _ := s.Meta(ctx, "k"); v != "1" {
+		t.Fatalf("%q", v)
+	}
+	if err := s.UpsertMessages(ctx, []Message{{ID: "x", ChatJID: juan, SenderJID: juan, TS: t0, Text: "hola", Kind: "text", Protected: true}}); err != nil {
+		t.Fatal(err)
 	}
 }

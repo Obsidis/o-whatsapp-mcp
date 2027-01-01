@@ -23,7 +23,8 @@ fi
 # The tool writes its result to a file. Use a private directory next to
 # the audio and remove it on exit, whatever happens.
 out=$(mktemp -d "$(dirname "$file")/whisper.XXXXXX")
-trap 'rm -rf "$out"' EXIT INT TERM
+trap 'rm -rf "$out"' EXIT
+trap 'exit 1' INT TERM
 
 "$bin" "$file" \
   --model "${WA_WHISPER_MODEL:-large-v3-turbo}" \

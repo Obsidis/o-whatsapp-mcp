@@ -73,7 +73,12 @@ func runServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Cada corrida arranca de cero.
+	// Cada corrida borra lo anterior: nunca en una carpeta de datos real.
+	for _, f := range []string{"session.db", "wa-mcp.lock", "blocklist.txt"} {
+		if _, err := os.Stat(filepath.Join(*dir, f)); err == nil {
+			return fmt.Errorf("%s looks like a wa-mcp data directory (%s): refusing to use it", *dir, f)
+		}
+	}
 	db := filepath.Join(*dir, "messages.db")
 	for _, f := range []string{db, db + "-wal", db + "-shm", filepath.Join(*dir, sentFile), filepath.Join(*dir, "sends.log")} {
 		os.Remove(f)

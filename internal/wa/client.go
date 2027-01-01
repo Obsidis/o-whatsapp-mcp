@@ -54,6 +54,21 @@ type Client struct {
 	synced   atomic.Int64 // mensajes guardados en esta ejecución
 
 	syncingContacts atomic.Bool
+
+	// mediaKinds: tipos de adjunto que se van a convertir. De los demás
+	// no se guarda cómo bajarlos. Se fija antes de conectar.
+	mediaKinds map[string]bool
+}
+
+// SetMediaKinds fija de qué tipos de adjunto ("audio", "image") se guardan
+// los datos de descarga. Sin llamarlo no se guarda ninguno. Hay que
+// llamarlo antes de Connect.
+func (c *Client) SetMediaKinds(kinds []string) {
+	m := map[string]bool{}
+	for _, k := range kinds {
+		m[k] = true
+	}
+	c.mediaKinds = m
 }
 
 // Open abre la sesión de whatsmeow (sin conectar todavía).
@@ -354,6 +369,17 @@ func (c *Client) ExpandJIDs(ctx context.Context, jids []string) []string {
 	return out
 }
 
+// forms devuelve un JID y, si se conoce, la otra forma del mismo usuario.
+func (c *Client) forms(ctx context.Context, jid string) []string {
+	out := []string{jid}
+	if j, err := types.ParseJID(jid); err == nil {
+		if o := c.alt(ctx, j); !o.IsEmpty() && o.String() != jid {
+			out = append(out, o.String())
+		}
+	}
+	return out
+}
+
 func isPN(j types.JID) bool { return !j.IsEmpty() && j.Server == types.DefaultUserServer }
 
 func storable(j types.JID) bool {
@@ -459,8 +485,9 @@ func (c *Client) resolve(ctx context.Context, info types.MessageInfo) (chat, sen
 	return cj.String(), sj.String(), true
 }
 
-// convert arma el mensaje a guardar. ok=false: no se guarda.
-func (c *Client) convert(ctx context.Context, evt *events.Message) (store.Message, bool) {
+// convert arma el mensaje a guardar. ok=false: no se guarda. chatExpires
+// indica que el historial informó el chat como temporal.
+func (c *Client) convert(ctx context.Context, evt *events.Message, chatExpires bool) (store.Message, bool) {
 	if evt.Info.ID == "" || len(evt.Info.ID) > maxIDBytes {
 		return store.Message{}, false
 	}
@@ -470,17 +497,21 @@ func (c *Client) convert(ctx context.Context, evt *events.Message) (store.Messag
 	}
 	// Lo que el remitente marcó para ver una vez o para que desaparezca
 	// no se guarda: queda solo la constancia de que hubo un mensaje.
+	// WhatsApp los marca de varias formas, con envoltorio o sin él, y el
+	// historial además informa el plazo aparte: se miran todas.
 	var media *store.MediaRef
+	protected := true
 	switch {
-	case evt.IsViewOnce:
+	case evt.IsViewOnce || viewOnce(evt.Message):
 		text, kind = "[view-once message, content not stored]", "other"
-	case evt.IsEphemeral:
+	case evt.IsEphemeral || chatExpires || expires(evt.Message) || evt.SourceWebMsg.GetEphemeralDuration() > 0:
 		text, kind = "[disappearing message, content not stored]", "other"
 	default:
-		// Solo para mensajes comunes: de uno de ver una vez o temporal
-		// tampoco se guarda cómo bajar el adjunto.
-		if r := mediaRef(evt.Message); r != nil && r.DirectPath != "" && len(r.DirectPath) <= maxDirectPath &&
-			len(r.MediaKey) == mediaKeyLen {
+		protected = false
+		// Solo para mensajes comunes, y solo de los tipos que se van a
+		// convertir: del resto no se guarda cómo bajar el adjunto.
+		if r := mediaRef(evt.Message); r != nil && c.mediaKinds[r.Kind] && r.DirectPath != "" &&
+			len(r.DirectPath) <= maxDirectPath && len(r.MediaKey) == mediaKeyLen {
 			media = r
 		}
 	}
@@ -490,7 +521,7 @@ func (c *Client) convert(ctx context.Context, evt *events.Message) (store.Messag
 	}
 	return store.Message{
 		ID: evt.Info.ID, ChatJID: chat, SenderJID: sender, FromMe: evt.Info.IsFromMe,
-		TS: evt.Info.Timestamp, Text: text, Kind: kind, Media: media,
+		TS: evt.Info.Timestamp, Text: text, Kind: kind, Media: media, Protected: protected,
 	}, true
 }
 
@@ -504,22 +535,33 @@ func (c *Client) onMessage(ctx context.Context, evt *events.Message) {
 		if !ok || target == "" {
 			return
 		}
-		var err error
-		switch pm.GetType() {
-		case waE2E.ProtocolMessage_REVOKE:
-			err = c.st.DeleteMessage(ctx, chat, target, sender)
-		case waE2E.ProtocolMessage_MESSAGE_EDIT:
-			if text, _, ok := extract(pm.GetEditedMessage()); ok && !evt.IsEphemeral && !evt.IsViewOnce {
-				err = c.st.UpdateMessageText(ctx, chat, target, sender, text)
+		// El mensaje pudo guardarse bajo la otra forma del mismo usuario
+		// (teléfono o LID) si la equivalencia llegó después: se prueban
+		// las dos, siempre con el mismo autor.
+		apply := func(do func(chat, sender string) error) {
+			for _, ch := range c.forms(ctx, chat) {
+				for _, sn := range c.forms(ctx, sender) {
+					if err := do(ch, sn); err != nil {
+						c.log.Warnf("could not apply an edit or deletion: %v", err)
+						return
+					}
+				}
 			}
 		}
-		if err != nil {
-			c.log.Warnf("could not apply an edit or deletion: %v", err)
+		switch pm.GetType() {
+		case waE2E.ProtocolMessage_REVOKE:
+			apply(func(ch, sn string) error { return c.st.DeleteMessage(ctx, ch, target, sn) })
+		case waE2E.ProtocolMessage_MESSAGE_EDIT:
+			edited := pm.GetEditedMessage()
+			hidden := evt.IsEphemeral || evt.IsViewOnce || expires(edited) || viewOnce(edited)
+			if text, _, ok := extract(edited); ok && !hidden {
+				apply(func(ch, sn string) error { return c.st.UpdateMessageText(ctx, ch, target, sn, text) })
+			}
 		}
 		return
 	}
 
-	m, ok := c.convert(ctx, evt)
+	m, ok := c.convert(ctx, evt, false)
 	if !ok {
 		return
 	}
@@ -564,7 +606,7 @@ func (c *Client) onHistory(evt *events.HistorySync) {
 			if err != nil {
 				continue
 			}
-			if m, ok := c.convert(ctx, parsed); ok {
+			if m, ok := c.convert(ctx, parsed, conv.GetEphemeralExpiration() > 0); ok {
 				batch = append(batch, m)
 			}
 		}

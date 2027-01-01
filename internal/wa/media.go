@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -45,6 +46,18 @@ type MediaConfig struct {
 
 // Enabled informa si hay algún tipo de adjunto para convertir.
 func (c MediaConfig) Enabled() bool { return len(c.AudioCmd) > 0 || len(c.ImageCmd) > 0 }
+
+// Kinds devuelve los tipos de adjunto que tienen comando configurado.
+func (c MediaConfig) Kinds() []string {
+	var k []string
+	if len(c.AudioCmd) > 0 {
+		k = append(k, "audio")
+	}
+	if len(c.ImageCmd) > 0 {
+		k = append(k, "image")
+	}
+	return k
+}
 
 func (c MediaConfig) withDefaults() MediaConfig {
 	def := func(d *time.Duration, v time.Duration) {
@@ -93,16 +106,7 @@ type mediaWorker struct {
 	now      func() time.Time
 }
 
-func (w *mediaWorker) kinds() []string {
-	var k []string
-	if len(w.cfg.AudioCmd) > 0 {
-		k = append(k, "audio")
-	}
-	if len(w.cfg.ImageCmd) > 0 {
-		k = append(k, "image")
-	}
-	return k
-}
+func (w *mediaWorker) kinds() []string { return w.cfg.Kinds() }
 
 // Resultados de procesar un adjunto.
 const (
@@ -265,6 +269,10 @@ func convert(ctx context.Context, argv []string, tmpDir, ext string, data []byte
 	var out capped
 	cmd.Stdout = &out
 	cmd.Stderr = nil
+	// Grupo propio: al vencer el plazo se termina el programa con todo lo
+	// que haya lanzado (un script suele correr otro programa adentro).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("command failed: %w", err)
@@ -320,18 +328,47 @@ var errTooBig = errors.New("attachment is larger than the limit")
 // cappedFile es el archivo temporal donde se baja un adjunto. Corta la
 // escritura al pasar el máximo: el tamaño que viene en el mensaje lo
 // elige el remitente y no alcanza para confiar.
+//
+// El archivo va en un campo con nombre y no embebido a propósito: embebido,
+// cappedFile heredaría ReadFrom de *os.File, io.Copy lo usaría y Write no
+// se llamaría nunca.
 type cappedFile struct {
-	*os.File
-	left int64
+	f    *os.File
+	left int64 // bytes que todavía se pueden escribir con Write
+	max  int64 // posición máxima para WriteAt
+}
+
+func newCappedFile(f *os.File, max int64) *cappedFile {
+	return &cappedFile{f: f, left: max, max: max}
 }
 
 func (f *cappedFile) Write(p []byte) (int, error) {
 	if int64(len(p)) > f.left {
 		return 0, errTooBig
 	}
-	n, err := f.File.Write(p)
+	n, err := f.f.Write(p)
 	f.left -= int64(n)
 	return n, err
+}
+
+func (f *cappedFile) WriteAt(p []byte, off int64) (int, error) {
+	if off < 0 || off+int64(len(p)) > f.max {
+		return 0, errTooBig
+	}
+	return f.f.WriteAt(p, off)
+}
+
+func (f *cappedFile) Read(p []byte) (int, error)              { return f.f.Read(p) }
+func (f *cappedFile) ReadAt(p []byte, off int64) (int, error) { return f.f.ReadAt(p, off) }
+func (f *cappedFile) Seek(off int64, whence int) (int64, error) {
+	return f.f.Seek(off, whence)
+}
+func (f *cappedFile) Stat() (os.FileInfo, error) { return f.f.Stat() }
+func (f *cappedFile) Truncate(size int64) error {
+	if size > f.max {
+		return errTooBig
+	}
+	return f.f.Truncate(size)
 }
 
 // downloader ata la descarga a los límites de la configuración.
@@ -372,7 +409,7 @@ func (c *Client) downloadMedia(ctx context.Context, ref store.MediaRef, maxBytes
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	// Margen para el relleno del cifrado y el código de autenticación.
-	err = c.cli.DownloadToFile(ctx, msg, &cappedFile{File: tmp, left: int64(maxBytes) + 1024})
+	err = c.cli.DownloadToFile(ctx, msg, newCappedFile(tmp, int64(maxBytes)+1024))
 	var data []byte
 	if err == nil {
 		if _, err = tmp.Seek(0, io.SeekStart); err == nil {

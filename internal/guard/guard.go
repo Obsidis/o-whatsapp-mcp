@@ -264,6 +264,16 @@ func (g *Guard) Authorize(jid, text string, confirm bool, token string) (Decisio
 	return Decision{Token: tok}, nil
 }
 
+// TakeSlot consume un lugar del límite por minuto para una acción que no
+// pasa por Authorize (marcar como leído).
+func (g *Guard) TakeSlot() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	g.pruneLocked(now)
+	return g.takeSlotLocked(now)
+}
+
 func newToken() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -308,6 +318,7 @@ func (g *Guard) takeSlotLocked(now time.Time) error {
 // Resultados posibles de un intento de envío en sends.log.
 const (
 	OutcomeMarkedRead = "marked_read" // se avisó a WhatsApp que el chat fue leído
+	OutcomeAuthorized = "authorized"  // autorizado: se anota antes de enviar
 	OutcomeSent       = "sent"        // enviado
 	OutcomeFailed     = "failed"      // autorizado, pero el envío falló
 	OutcomePreview    = "preview"     // no enviado: se devolvió una vista previa

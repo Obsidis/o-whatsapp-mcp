@@ -1,13 +1,16 @@
 package wa
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -44,7 +47,9 @@ func newClient(t *testing.T, lids lidLookup) (*Client, *store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return &Client{st: st, lids: lids, log: newLogger(io.Discard, "t")}, st
+	c := &Client{st: st, lids: lids, log: newLogger(io.Discard, "t")}
+	c.SetMediaKinds([]string{"audio", "image"})
+	return c, st
 }
 
 func msg(chat, sender types.JID, id string, m *waE2E.Message) *events.Message {
@@ -265,5 +270,114 @@ func TestReadReceiptGoesToTheAddressTheChatArrivedOn(t *testing.T) {
 	}
 	if addr, _ := st.ChatAddr(ctx, mom.String()); addr != "" {
 		t.Fatalf("quedó el identificador de un chat excluido: %q", addr)
+	}
+}
+
+// wire arma el evento como lo entrega whatsmeow: con los envoltorios ya
+// quitados y las marcas puestas.
+func wire(e *events.Message, raw *waE2E.Message) *events.Message {
+	e.RawMessage = raw
+	return e.UnwrapRaw()
+}
+
+// WhatsApp marca un mensaje temporal o de ver una vez de varias formas, y
+// no siempre con el envoltorio. Ninguna deja contenido ni datos de descarga.
+func TestProtectedMessagesInEveryShape(t *testing.T) {
+	c, st := newClient(t, nil)
+	ctx := context.Background()
+	exp := &waE2E.ContextInfo{Expiration: proto.Uint32(604800)}
+	key := bytes.Repeat([]byte{7}, mediaKeyLen)
+
+	// Temporal sin envoltorio: solo contextInfo.expiration.
+	c.onMessage(ctx, wire(msg(mom, mom, "E1", nil), &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: proto.String("secret 1"), ContextInfo: exp}}))
+	// Con envoltorio, y después una edición que llega sin él.
+	c.onMessage(ctx, wire(msg(mom, mom, "E2", nil), &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: txt("secret 2")}}))
+	c.onMessage(ctx, wire(msg(mom, mom, "E2b", nil), edit("E2", "secret 2 edited")))
+	// Con envoltorio, y el mismo id reentregado como mensaje común.
+	c.onMessage(ctx, wire(msg(mom, mom, "E3", nil), &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: txt("secret 3")}}))
+	c.onMessage(ctx, msg(mom, mom, "E3", txt("secret 3")))
+	// Imagen temporal, e imagen de ver una vez marcada en el propio mensaje.
+	c.onMessage(ctx, wire(msg(mom, mom, "E4", nil), &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		Caption: proto.String("secret 4"), ContextInfo: exp, DirectPath: proto.String("/v/t62/x"), MediaKey: key}}))
+	c.onMessage(ctx, wire(msg(mom, mom, "E5", nil), &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		Caption: proto.String("secret 5"), ViewOnce: proto.Bool(true), DirectPath: proto.String("/v/t62/y"), MediaKey: key}}))
+	// Llegó primero como mensaje común con adjunto y después marcado como
+	// temporal: se borra lo guardado, también cómo bajarlo.
+	c.onMessage(ctx, msg(mom, mom, "E6", imageMsg("secret 6")))
+	c.onMessage(ctx, wire(msg(mom, mom, "E6", nil), &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		Caption: proto.String("secret 6"), ContextInfo: exp, DirectPath: proto.String("/v/t62/image"), MediaKey: mediaKey}}))
+	// El historial informa el plazo fuera del mensaje.
+	hist := msg(mom, mom, "E7", txt("secret 7"))
+	hist.SourceWebMsg = &waWeb.WebMessageInfo{EphemeralDuration: proto.Uint32(86400)}
+	c.onMessage(ctx, hist)
+	// Una edición cuyo contenido nuevo viene marcado como temporal.
+	c.onMessage(ctx, msg(mom, mom, "N1", txt("normal")))
+	c.onMessage(ctx, msg(mom, mom, "N1b", &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+		Type: waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(), Key: &waCommon.MessageKey{ID: proto.String("N1")},
+		EditedMessage: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("secret 8"), ContextInfo: exp}},
+	}}))
+
+	got := texts(t, st, mom.String())
+	for id, text := range got {
+		if strings.Contains(text, "secret") {
+			t.Errorf("%s guardó contenido protegido: %q", id, text)
+		}
+	}
+	for _, id := range []string{"E1", "E2", "E3", "E4", "E6", "E7"} {
+		if got[id] != "[disappearing message, content not stored]" {
+			t.Errorf("%s = %q", id, got[id])
+		}
+	}
+	if got["E5"] != "[view-once message, content not stored]" || got["N1"] != "normal" {
+		t.Errorf("E5 = %q, N1 = %q", got["E5"], got["N1"])
+	}
+	jobs, err := st.PendingMedia(ctx, mom.String(), "", []string{"image", "audio"}, time.Time{}, 10)
+	if err != nil || len(jobs) != 0 {
+		t.Fatalf("quedaron datos de descarga de mensajes protegidos: %v %v", jobs, err)
+	}
+}
+
+// Sin conversión configurada no se guarda cómo bajar ningún adjunto.
+func TestMediaKeysAreStoredOnlyForEnabledKinds(t *testing.T) {
+	c, st := newClient(t, nil)
+	ctx := context.Background()
+	c.SetMediaKinds([]string{"audio"})
+	c.onMessage(ctx, msg(mom, mom, "A1", audioMsg(5, 100)))
+	c.onMessage(ctx, msg(mom, mom, "I1", imageMsg("foto")))
+	jobs, err := st.PendingMedia(ctx, mom.String(), "", []string{"image", "audio"}, time.Time{}, 10)
+	if err != nil || len(jobs) != 1 || jobs[0].ID != "A1" {
+		t.Fatalf("solo el audio debería quedar pendiente: %+v %v", jobs, err)
+	}
+	c.SetMediaKinds(nil)
+	c.onMessage(ctx, msg(mom, mom, "A2", audioMsg(5, 100)))
+	if jobs, _ := st.PendingMedia(ctx, mom.String(), "", []string{"image", "audio"}, time.Time{}, 10); len(jobs) != 1 {
+		t.Fatalf("con la conversión apagada no se guarda nada: %+v", jobs)
+	}
+	// Al apagar un tipo, lo que había quedado pendiente se descarta.
+	if err := st.DropMediaKeys(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, _ := st.PendingMedia(ctx, mom.String(), "", []string{"image", "audio"}, time.Time{}, 10); len(jobs) != 0 {
+		t.Fatalf("%+v", jobs)
+	}
+}
+
+// Un mensaje guardado bajo el teléfono se borra o edita aunque el aviso
+// llegue con el LID del mismo usuario, y al revés.
+func TestRevokeAndEditAcrossIdentityForms(t *testing.T) {
+	ctx := context.Background()
+	c, st := newClient(t, nil) // todavía no se conoce la equivalencia
+	c.onMessage(ctx, msg(momLID, momLID, "L1", txt("uno")))
+	c.onMessage(ctx, msg(momLID, momLID, "L2", txt("dos")))
+	if got := texts(t, st, momLID.String()); got["L1"] != "uno" {
+		t.Fatalf("%v", got)
+	}
+	c.lids = fakeLIDs{momLID: mom} // ahora sí
+	c.onMessage(ctx, msg(momLID, momLID, "R1", revoke("L1")))
+	c.onMessage(ctx, msg(momLID, momLID, "R2", edit("L2", "dos editado")))
+	got := texts(t, st, momLID.String())
+	if _, still := got["L1"]; still || got["L2"] != "dos editado" {
+		t.Fatalf("el borrado o la edición no llegaron al mensaje guardado: %v", got)
 	}
 }
