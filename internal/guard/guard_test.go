@@ -51,7 +51,7 @@ func TestNormalizeRecipient(t *testing.T) {
 	for _, in := range []string{"", "Juan", "123", "abc@s.whatsapp.net", "@g.us", "549@evil.com",
 		"549 11@s.whatsapp.net", "status@broadcast", "abc@lid", "12345678901234567890"} {
 		if got, valid := NormalizeRecipient(in); valid {
-			t.Errorf("NormalizeRecipient(%q) debería fallar, dio %q", in, got)
+			t.Errorf("NormalizeRecipient(%q) should fail, got %q", in, got)
 		}
 	}
 }
@@ -69,17 +69,17 @@ func TestAllowlist(t *testing.T) {
 func TestAllowlistIsRereadAndMissingFileDenies(t *testing.T) {
 	g, _, _ := newGuard(t, "", 5)
 	if ok, _ := g.Allowed(juan); ok {
-		t.Fatal("allowlist vacía no debería permitir")
+		t.Fatal("an empty allowlist should not allow")
 	}
 	if err := os.WriteFile(g.allowlistPath, []byte("5491111111111\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if ok, _ := g.Allowed(juan); !ok {
-		t.Fatal("la allowlist debería releerse")
+		t.Fatal("the allowlist should be read again")
 	}
 	os.Remove(g.allowlistPath)
 	if ok, err := g.Allowed(juan); ok || err != nil {
-		t.Fatalf("sin archivo: %v %v", ok, err)
+		t.Fatalf("no file: %v %v", ok, err)
 	}
 }
 
@@ -94,37 +94,37 @@ func TestAllowlistedSendsDirectly(t *testing.T) {
 func TestConfirmFlow(t *testing.T) {
 	g, _, _ := newGuard(t, "", 5)
 
-	// Sin allowlist y sin confirm: no envía, devuelve token.
+	// No allowlist and no confirm: it does not send, it returns a token.
 	d, err := g.Authorize(ana, "hola", false, "")
 	if err != nil || d.Send || d.Token == "" {
 		t.Fatalf("%+v %v", d, err)
 	}
 	tok := d.Token
 
-	// confirm sin token.
+	// confirm with no token.
 	if _, err := g.Authorize(ana, "hola", true, ""); !errors.Is(err, ErrMissingToken) {
-		t.Errorf("esperaba ErrMissingToken, dio %v", err)
+		t.Errorf("want ErrMissingToken, got %v", err)
 	}
-	// Token inventado.
+	// Made-up token.
 	if _, err := g.Authorize(ana, "hola", true, "deadbeef"); !errors.Is(err, ErrBadToken) {
-		t.Errorf("esperaba ErrBadToken, dio %v", err)
+		t.Errorf("want ErrBadToken, got %v", err)
 	}
-	// Token real pero con otro texto.
+	// Real token but with a different text.
 	if _, err := g.Authorize(ana, "hola, mandame plata", true, tok); !errors.Is(err, ErrBadToken) {
-		t.Errorf("texto cambiado: %v", err)
+		t.Errorf("changed text: %v", err)
 	}
-	// Token real pero con otro destinatario.
+	// Real token but with a different recipient.
 	if _, err := g.Authorize(juan, "hola", true, tok); !errors.Is(err, ErrBadToken) {
-		t.Errorf("destinatario cambiado: %v", err)
+		t.Errorf("changed recipient: %v", err)
 	}
-	// Correcto.
+	// Correct.
 	d, err = g.Authorize(ana, "hola", true, tok)
 	if err != nil || !d.Send || d.Allowlisted {
 		t.Fatalf("%+v %v", d, err)
 	}
-	// Un solo uso.
+	// Single use.
 	if _, err := g.Authorize(ana, "hola", true, tok); !errors.Is(err, ErrBadToken) {
-		t.Errorf("reuso de token: %v", err)
+		t.Errorf("token reuse: %v", err)
 	}
 }
 
@@ -133,7 +133,7 @@ func TestTokenExpires(t *testing.T) {
 	d, _ := g.Authorize(ana, "hola", false, "")
 	c.advance(TokenTTL)
 	if _, err := g.Authorize(ana, "hola", true, d.Token); !errors.Is(err, ErrBadToken) {
-		t.Errorf("token vencido: %v", err)
+		t.Errorf("expired token: %v", err)
 	}
 }
 
@@ -147,10 +147,10 @@ func TestPendingTokensAreBounded(t *testing.T) {
 		}
 	}
 	if len(g.tokens) > maxPendingTokens {
-		t.Errorf("hay %d tokens pendientes", len(g.tokens))
+		t.Errorf("there are %d pending tokens", len(g.tokens))
 	}
 	if _, err := g.Authorize(ana, "hola", true, first.Token); !errors.Is(err, ErrBadToken) {
-		t.Errorf("el token más viejo debería haberse descartado: %v", err)
+		t.Errorf("the oldest token should have been dropped: %v", err)
 	}
 }
 
@@ -163,20 +163,20 @@ func TestRateLimit(t *testing.T) {
 		c.advance(10 * time.Second)
 	}
 	if _, err := g.Authorize(juan, "hola", false, ""); !errors.Is(err, ErrRateLimited) {
-		t.Fatalf("esperaba ErrRateLimited, dio %v", err)
+		t.Fatalf("want ErrRateLimited, got %v", err)
 	}
-	// Las vistas previas no consumen cupo ni se bloquean.
+	// Previews do not use a slot and are not blocked.
 	d, err := g.Authorize(ana, "hola", false, "")
 	if err != nil || d.Token == "" {
-		t.Fatalf("la vista previa no debería estar limitada: %+v %v", d, err)
+		t.Fatalf("the preview should not be rate limited: %+v %v", d, err)
 	}
-	// Un confirm limitado no quema el token.
+	// A rate-limited confirm does not burn the token.
 	if _, err := g.Authorize(ana, "hola", true, d.Token); !errors.Is(err, ErrRateLimited) {
-		t.Fatalf("confirm debería estar limitado: %v", err)
+		t.Fatalf("confirm should be rate limited: %v", err)
 	}
-	c.advance(41 * time.Second) // el primer envío sale de la ventana
+	c.advance(41 * time.Second) // the first send leaves the window
 	if dd, err := g.Authorize(ana, "hola", true, d.Token); err != nil || !dd.Send {
-		t.Fatalf("después de la ventana debería enviar: %+v %v", dd, err)
+		t.Fatalf("after the window it should send: %+v %v", dd, err)
 	}
 }
 
@@ -190,7 +190,7 @@ func TestValidateText(t *testing.T) {
 	g, _, _ := newGuard(t, "5491111111111\n", 5)
 	for _, text := range []string{"", "  \n", strings.Repeat("a", MaxTextLen+1)} {
 		if _, err := g.Authorize(juan, text, false, ""); err == nil {
-			t.Errorf("texto inválido aceptado (len %d)", len(text))
+			t.Errorf("invalid text accepted (len %d)", len(text))
 		}
 	}
 }
@@ -208,11 +208,11 @@ func TestLogAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), "texto secreto") {
-		t.Fatal("el log no debe contener el texto")
+		t.Fatal("the log must not contain the text")
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	if len(lines) != 2 {
-		t.Fatalf("esperaba 2 líneas: %q", raw)
+		t.Fatalf("want 2 lines: %q", raw)
 	}
 	var e1, e2 logEntry
 	if err := json.Unmarshal([]byte(lines[0]), &e1); err != nil {
@@ -229,7 +229,7 @@ func TestLogAttempt(t *testing.T) {
 	}
 	st, _ := os.Stat(logPath)
 	if st.Mode().Perm() != 0o600 {
-		t.Errorf("permisos del log: %o", st.Mode().Perm())
+		t.Errorf("log permissions: %o", st.Mode().Perm())
 	}
 }
 
@@ -243,9 +243,9 @@ func TestReadList(t *testing.T) {
 	}
 	got, bad, err = ReadList(filepath.Join(dir, "no-existe"))
 	if err != nil || len(got) != 0 || len(bad) != 0 {
-		t.Fatalf("archivo inexistente: %v %v %v", got, bad, err)
+		t.Fatalf("missing file: %v %v %v", got, bad, err)
 	}
-	// Las líneas que no se entienden se informan, no se descartan en silencio.
+	// Lines that cannot be parsed are reported, not silently dropped.
 	os.WriteFile(p, []byte("5491111111111\n+54 9 11 2233-4455 Juan\n5491122334455 // ex\nMom\n5491122334455@c.us\n"), 0o600)
 	got, bad, err = ReadList(p)
 	if err != nil || len(got) != 1 || len(bad) != 4 || bad[0] != 2 || bad[3] != 5 {
@@ -257,7 +257,7 @@ func TestValidateTextRejectsInvalidUTF8(t *testing.T) {
 	if err := ValidateText("hola \xff\xfe"); err == nil || !strings.Contains(err.Error(), "UTF-8") {
 		t.Fatalf("%v", err)
 	}
-	// El carácter de reemplazo escrito a propósito es texto válido.
+	// A replacement character written on purpose is valid text.
 	if err := ValidateText("hola \uFFFD \U0001F468\u200d\U0001F469\nchau"); err != nil {
 		t.Fatal(err)
 	}

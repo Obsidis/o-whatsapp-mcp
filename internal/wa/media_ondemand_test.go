@@ -30,12 +30,12 @@ func TestConvertChatOnDemand(t *testing.T) {
 	d := &fakeDownload{data: []byte("x")}
 	w := newWorker(t, c, d, MediaConfig{AudioCmd: sh(`echo hola`)})
 
-	// Nada se convierte hasta que se pide.
+	// Nothing is converted until it is asked for.
 	if n := d.calls; n != 0 {
-		t.Fatalf("descargas antes de pedir: %d", n)
+		t.Fatalf("downloads before asking: %d", n)
 	}
 
-	// Por defecto, el más reciente del chat pedido y solo ese chat.
+	// By default, the most recent of the requested chat and only that chat.
 	res, err := w.convertChat(ctx, mom.String(), "", time.Time{}, 1)
 	if err != nil || len(res) != 1 || res[0].MessageID != "A3" || !res[0].Converted || res[0].Kind != "audio" {
 		t.Fatalf("%+v %v", res, err)
@@ -45,27 +45,27 @@ func TestConvertChatOnDemand(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 	if texts(t, st, evil.String())["E1"] != "[voice note]" || d.calls != 1 {
-		t.Fatalf("se tocó otro chat o se bajó de más: descargas=%d", d.calls)
+		t.Fatalf("another chat was touched or too much was downloaded: downloads=%d", d.calls)
 	}
 
-	// Uno puntual.
+	// A specific one.
 	res, _ = w.convertChat(ctx, mom.String(), "A1", time.Time{}, 5)
 	if len(res) != 1 || res[0].MessageID != "A1" || !res[0].Converted {
 		t.Fatalf("%+v", res)
 	}
-	// Ya convertido: no se repite.
+	// Already converted: it is not repeated.
 	if res, _ = w.convertChat(ctx, mom.String(), "A1", time.Time{}, 5); len(res) != 0 {
-		t.Fatalf("no debería repetirse: %+v", res)
+		t.Fatalf("should not be repeated: %+v", res)
 	}
-	// El resto, respetando la ventana de tiempo.
+	// The rest, respecting the time window.
 	if res, _ = w.convertChat(ctx, mom.String(), "", at(5), 5); len(res) != 0 {
-		t.Fatalf("fuera de la ventana: %+v", res)
+		t.Fatalf("outside the window: %+v", res)
 	}
 	if res, _ = w.convertChat(ctx, mom.String(), "", time.Time{}, 5); len(res) != 1 || res[0].MessageID != "A2" {
 		t.Fatalf("%+v", res)
 	}
 
-	// Sin conexión: se informa y no cuenta como intento.
+	// No connection: it is reported and does not count as an attempt.
 	w = newWorker(t, c, &fakeDownload{err: errNotReady}, MediaConfig{AudioCmd: sh(`echo hola`)})
 	res, err = w.convertChat(ctx, evil.String(), "", time.Time{}, 5)
 	if err != nil || len(res) != 1 || res[0].Converted || res[0].Outcome != OutcomeOffline {
@@ -76,11 +76,11 @@ func TestConvertChatOnDemand(t *testing.T) {
 		t.Fatalf("%v", counts)
 	}
 
-	// Sin comando configurado no hay conversor.
+	// With no command configured there is no converter.
 	if c.NewMediaConverter(MediaConfig{}) != nil {
-		t.Fatal("sin comandos no debería haber conversor")
+		t.Fatal("with no commands there should be no converter")
 	}
-	// Al crearlo se borran los restos de una corrida interrumpida.
+	// Creating it deletes the leftovers of an interrupted run.
 	tmp := t.TempDir()
 	left := filepath.Join(tmp, "media-dl-123")
 	keep := filepath.Join(tmp, "otra-cosa")
@@ -90,12 +90,12 @@ func TestConvertChatOnDemand(t *testing.T) {
 		}
 	}
 	if c.NewMediaConverter(MediaConfig{AudioCmd: sh(`echo x`), TmpDir: tmp}) == nil {
-		t.Fatal("con un comando debería haber conversor")
+		t.Fatal("with a command there should be a converter")
 	}
 	if _, err := os.Stat(left); !os.IsNotExist(err) {
-		t.Fatal("quedó un adjunto de una corrida anterior")
+		t.Fatal("an attachment from an earlier run was left behind")
 	}
 	if _, err := os.Stat(keep); err != nil {
-		t.Fatal("borró un archivo que no era suyo")
+		t.Fatal("deleted a file that was not its own")
 	}
 }

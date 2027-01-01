@@ -1,5 +1,5 @@
-// Package guard concentra los controles de envío: allowlist local,
-// confirmación en dos pasos, límite por minuto y log de envíos.
+// Package guard holds the send controls: local allowlist, two-step
+// confirmation, per-minute limit and send log.
 package guard
 
 import (
@@ -19,11 +19,11 @@ import (
 )
 
 const (
-	// DefaultMaxPerMinute es el límite de envíos por minuto por defecto.
+	// DefaultMaxPerMinute is the default limit of sends per minute.
 	DefaultMaxPerMinute = 5
-	// TokenTTL es la vida de un token de confirmación.
+	// TokenTTL is the lifetime of a confirmation token.
 	TokenTTL = 5 * time.Minute
-	// MaxTextLen es el largo máximo de un mensaje saliente, en bytes.
+	// MaxTextLen is the maximum length of an outgoing message, in bytes.
 	MaxTextLen = 4096
 
 	maxPendingTokens = 64
@@ -36,10 +36,10 @@ var (
 	ErrMissingToken = errors.New("confirm=true requires the confirm_token returned by the preview")
 )
 
-// NormalizeRecipient convierte un teléfono o JID en un JID canónico.
-// Acepta "+54 9 11 2233-4455", "5491122334455", "x@s.whatsapp.net",
-// "x@g.us" o "x@lid" (identificador que usa WhatsApp cuando no expone el
-// teléfono). No resuelve nombres.
+// NormalizeRecipient turns a phone number or JID into a canonical JID.
+// It accepts "+54 9 11 2233-4455", "5491122334455", "x@s.whatsapp.net",
+// "x@g.us" or "x@lid" (the identifier WhatsApp uses when it does not
+// expose the phone number). It does not resolve names.
 func NormalizeRecipient(s string) (string, bool) {
 	s = strings.TrimSpace(strings.TrimPrefix(s, "\ufeff"))
 	if s == "" {
@@ -92,7 +92,7 @@ func groupUser(s string) bool {
 	return s != ""
 }
 
-// HashText devuelve el SHA-256 en hex del texto.
+// HashText returns the hex SHA-256 of the text.
 func HashText(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
@@ -108,18 +108,18 @@ type pending struct {
 	expires time.Time
 }
 
-// Decision es el resultado de Authorize.
+// Decision is the result of Authorize.
 type Decision struct {
-	// Send indica que el envío está autorizado y ya consumió cupo.
+	// Send means the send is authorized and has already used a slot.
 	Send bool
-	// Token viene cargado cuando Send es false: hace falta mostrar el
-	// texto al usuario y repetir la llamada con confirm=true y este token.
+	// Token is set when Send is false: the text has to be shown to the
+	// user and the call repeated with confirm=true and this token.
 	Token string
-	// Allowlisted indica que la autorización vino de la allowlist.
+	// Allowlisted means the authorization came from the allowlist.
 	Allowlisted bool
 }
 
-// Guard es seguro para uso concurrente.
+// Guard is safe for concurrent use.
 type Guard struct {
 	allowlistPath string
 	logPath       string
@@ -132,7 +132,7 @@ type Guard struct {
 	tokens map[string]pending
 }
 
-// New crea un Guard. maxPerMinute <= 0 usa el default.
+// New creates a Guard. maxPerMinute <= 0 uses the default.
 func New(allowlistPath, logPath string, maxPerMinute int) *Guard {
 	if maxPerMinute <= 0 {
 		maxPerMinute = DefaultMaxPerMinute
@@ -146,13 +146,13 @@ func New(allowlistPath, logPath string, maxPerMinute int) *Guard {
 	}
 }
 
-// SetClock reemplaza el reloj (para tests).
+// SetClock replaces the clock (for tests).
 func (g *Guard) SetClock(now func() time.Time) { g.now = now }
 
-// ReadList lee un archivo de destinatarios editado a mano: un teléfono o
-// JID por línea, con comentarios después de #. Devuelve los JID válidos
-// y los números de línea que no pudo interpretar. Si el archivo no existe
-// devuelve listas vacías.
+// ReadList reads a hand-edited recipients file: one phone number or JID
+// per line, with comments after #. It returns the valid JIDs and the
+// line numbers it could not parse. If the file does not exist it returns
+// empty lists.
 func ReadList(path string) (jids []string, badLines []int, err error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -181,9 +181,9 @@ func ReadList(path string) (jids []string, badLines []int, err error) {
 	return jids, badLines, sc.Err()
 }
 
-// Allowed informa si el JID está en la allowlist. El archivo se relee en
-// cada consulta porque se edita a mano. Una línea inválida no habilita a
-// nadie; si el archivo no se puede leer, nadie está permitido.
+// Allowed reports whether the JID is in the allowlist. The file is read
+// again on every check because it is edited by hand. An invalid line
+// allows nobody; if the file cannot be read, nobody is allowed.
 func (g *Guard) Allowed(jid string) (bool, error) {
 	list, _, err := ReadList(g.allowlistPath)
 	if err != nil {
@@ -197,7 +197,7 @@ func (g *Guard) Allowed(jid string) (bool, error) {
 	return false, nil
 }
 
-// ValidateText rechaza textos vacíos, demasiado largos o que no son UTF-8.
+// ValidateText rejects texts that are empty, too long or not UTF-8.
 func ValidateText(text string) error {
 	if strings.TrimSpace(text) == "" {
 		return errors.New("the text is empty")
@@ -211,15 +211,15 @@ func ValidateText(text string) error {
 	return nil
 }
 
-// Authorize decide si se puede enviar text a jid (ya normalizado).
+// Authorize decides whether text can be sent to jid (already normalized).
 //
-//   - Destinatario en la allowlist: autoriza.
-//   - confirm=true con un token emitido para ese mismo destinatario y texto:
-//     autoriza y quema el token.
-//   - Si no: no autoriza y devuelve un token nuevo para la vista previa.
+//   - Recipient in the allowlist: it authorizes.
+//   - confirm=true with a token issued for that same recipient and text:
+//     it authorizes and burns the token.
+//   - Otherwise: it does not authorize and returns a new token for the preview.
 //
-// Cuando autoriza, consume un lugar del límite por minuto; si no hay
-// lugar devuelve ErrRateLimited (y el token no se quema).
+// When it authorizes, it uses one slot of the per-minute limit; if there
+// is no slot it returns ErrRateLimited (and the token is not burned).
 func (g *Guard) Authorize(jid, text string, confirm bool, token string) (Decision, error) {
 	if err := ValidateText(text); err != nil {
 		return Decision{}, err
@@ -268,8 +268,8 @@ func (g *Guard) Authorize(jid, text string, confirm bool, token string) (Decisio
 	return Decision{Token: tok}, nil
 }
 
-// TakeSlot consume un lugar del límite por minuto para una acción que no
-// pasa por Authorize (marcar como leído).
+// TakeSlot uses one slot of the per-minute limit for an action that does
+// not go through Authorize (marking as read).
 func (g *Guard) TakeSlot() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -319,14 +319,14 @@ func (g *Guard) takeSlotLocked(now time.Time) error {
 	return nil
 }
 
-// Resultados posibles de un intento de envío en sends.log.
+// Possible outcomes of a send attempt in sends.log.
 const (
-	OutcomeMarkedRead = "marked_read" // se avisó a WhatsApp que el chat fue leído
-	OutcomeAuthorized = "authorized"  // autorizado: se anota antes de enviar
-	OutcomeSent       = "sent"        // enviado
-	OutcomeFailed     = "failed"      // autorizado, pero el envío falló
-	OutcomePreview    = "preview"     // no enviado: se devolvió una vista previa
-	OutcomeDenied     = "denied"      // rechazado: token, límite, chat excluido, sin conexión
+	OutcomeMarkedRead = "marked_read" // WhatsApp was told the chat was read
+	OutcomeAuthorized = "authorized"  // authorized: logged before sending
+	OutcomeSent       = "sent"        // sent
+	OutcomeFailed     = "failed"      // authorized, but the send failed
+	OutcomePreview    = "preview"     // not sent: a preview was returned
+	OutcomeDenied     = "denied"      // rejected: token, limit, excluded chat, no connection
 )
 
 type logEntry struct {
@@ -338,8 +338,8 @@ type logEntry struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
-// LogAttempt agrega una línea JSON a sends.log por cada intento de
-// envío, incluidos los rechazados. Nunca guarda el texto, solo su hash.
+// LogAttempt appends one JSON line to sends.log for each send attempt,
+// including the rejected ones. It never stores the text, only its hash.
 func (g *Guard) LogAttempt(jid, text, outcome, msgID, reason string) error {
 	line, err := json.Marshal(logEntry{
 		TS:      g.now().UTC().Format(time.RFC3339),

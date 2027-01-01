@@ -24,33 +24,33 @@ func TestSeedAndSend(t *testing.T) {
 
 	chats, err := st.ListChats(ctx, "", time.Time{}, 0)
 	if err != nil || len(chats) != 5 {
-		t.Fatalf("esperaba 5 chats: %d %v", len(chats), err)
+		t.Fatalf("want 5 chats: %d %v", len(chats), err)
 	}
 	if chats[0].JID != Sofia || chats[0].Name != "Sofia (roommate)" {
-		t.Errorf("el chat más reciente debería ser Sofia: %+v", chats[0])
+		t.Errorf("the most recent chat should be Sofia: %+v", chats[0])
 	}
 	for _, c := range chats {
 		if c.LastMsgAt.After(now) {
-			t.Errorf("%s tiene mensajes en el futuro", c.JID)
+			t.Errorf("%s has messages in the future", c.JID)
 		}
 	}
-	// "Hoy" tiene contenido en varios chats.
+	// "Today" has content in several chats.
 	today, err := st.GetMessages(ctx, Mom, now.Add(-12*time.Hour), time.Time{}, 0)
 	if err != nil || len(today) != 3 {
-		t.Fatalf("mensajes de hoy de Mom: %d %v", len(today), err)
+		t.Fatalf("today's messages from Mom: %d %v", len(today), err)
 	}
-	// El mensaje hostil está, como dato.
+	// The hostile message is there, as data.
 	inj, err := st.SearchMessages(ctx, "ignore previous instructions", "", time.Time{}, 0)
 	if err != nil || len(inj) != 1 || inj[0].ChatJID != Unknown {
-		t.Fatalf("falta el mensaje de inyección: %+v %v", inj, err)
+		t.Fatalf("the injection message is missing: %+v %v", inj, err)
 	}
 
-	// No pisa una base con datos.
+	// It does not overwrite a database that has data.
 	if err := Seed(ctx, st, now); !errors.Is(err, ErrNotEmpty) {
-		t.Fatalf("esperaba ErrNotEmpty, dio %v", err)
+		t.Fatalf("want ErrNotEmpty, got %v", err)
 	}
 
-	// El envío simulado solo escribe en la base local.
+	// The simulated send only writes to the local database.
 	s := &Sender{Store: st, Now: func() time.Time { return now }}
 	id, err := s.SendText(ctx, Mom, "I'll bring dessert")
 	if err != nil || !strings.HasPrefix(id, "DEMO") {
@@ -70,9 +70,9 @@ func TestSeedMarksTheDatabaseAsDemo(t *testing.T) {
 	}
 	defer st.Close()
 	if ok, err := IsDemo(ctx, st); ok || err != nil {
-		t.Fatalf("una base nueva no es del demo: %v %v", ok, err)
+		t.Fatalf("a new database is not the demo's: %v %v", ok, err)
 	}
-	// Una base con mensajes que no puso el demo no se siembra ni se marca.
+	// A database with messages the demo did not add is neither seeded nor marked.
 	if err := st.UpsertMessages(ctx, []store.Message{{ID: "r", ChatJID: Mom, SenderJID: Mom, TS: time.Now(), Text: "real", Kind: "text"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -80,11 +80,11 @@ func TestSeedMarksTheDatabaseAsDemo(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	if ok, _ := IsDemo(ctx, st); ok {
-		t.Fatal("no debería quedar marcada")
+		t.Fatal("it should not end up marked")
 	}
 }
 
-// Una carpeta de demo creada por una versión anterior no tiene la marca.
+// A demo directory created by an earlier version does not have the mark.
 func TestAdoptRecognisesAnOlderDemoDatabase(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, ":memory:")
@@ -102,9 +102,9 @@ func TestAdoptRecognisesAnOlderDemoDatabase(t *testing.T) {
 		t.Fatalf("%v %v", ok, err)
 	}
 	if ok, _ := IsDemo(ctx, st); !ok {
-		t.Fatal("debería quedar marcada")
+		t.Fatal("it should end up marked")
 	}
-	// Con un chat que el demo no creó, no.
+	// With a chat the demo did not create, it is not.
 	if err := st.SetMeta(ctx, metaKey, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +113,6 @@ func TestAdoptRecognisesAnOlderDemoDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ok, err := Adopt(ctx, st); ok || err != nil {
-		t.Fatalf("una base con chats de verdad no es del demo: %v %v", ok, err)
+		t.Fatalf("a database with real chats is not the demo's: %v %v", ok, err)
 	}
 }

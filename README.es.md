@@ -222,7 +222,7 @@ internal/wa/         cliente whatsmeow: login, sincronización, envío
 internal/demo/       datos inventados y envío simulado
 ```
 
-`go test ./...` corre todo con SQLite en memoria y un cliente MCP en memoria. Ningún test habla con WhatsApp. Los comentarios del código están en español; los issues y pull requests pueden ir en inglés o en español.
+`go test ./...` corre todo con SQLite en memoria y un cliente MCP en memoria. Ningún test habla con WhatsApp. Los issues y pull requests pueden ir en inglés o en español.
 
 Dependencias principales: `go.mau.fi/whatsmeow`, `github.com/modelcontextprotocol/go-sdk` v1.8.0 (el SDK oficial de MCP), `modernc.org/sqlite` (SQLite en Go puro) y `github.com/mdp/qrterminal/v3`.
 

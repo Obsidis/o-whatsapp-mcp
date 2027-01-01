@@ -13,7 +13,7 @@ import (
 	"github.com/obsidis/o-whatsapp-mcp/internal/store"
 )
 
-// Cada cuánto una instancia sin la conexión vuelve a intentar tomarla.
+// How often an instance without the connection tries to take it again.
 const relayInterval = 3 * time.Second
 
 const (
@@ -24,7 +24,7 @@ const (
 	reasonNotLinked = "no WhatsApp account is linked. The user has to run `wa-mcp login` in a terminal and scan the QR code, then restart this session"
 )
 
-// waSession es lo que el relevo necesita del cliente de WhatsApp.
+// waSession is what the relay needs from the WhatsApp client.
 type waSession interface {
 	mcpserver.Sender
 	mcpserver.ReadMarker
@@ -32,43 +32,43 @@ type waSession interface {
 	Close()
 }
 
-// active es una conexión tomada: el lock, el cliente y, si hay comandos
-// configurados, el conversor de adjuntos.
+// active is a connection that has been taken: the lock, the client and,
+// if commands are configured, the attachment converter.
 type active struct {
 	lock     io.Closer
 	client   waSession
 	conv     mcpserver.MediaConverter
-	notReady string // con el lock pero sin poder usar WhatsApp: por qué
-	stop     func() // frena el trabajo en segundo plano de esta conexión
+	notReady string // holds the lock but cannot use WhatsApp: why
+	stop     func() // stops this connection's background work
 }
 
-// acquireFunc intenta tomar la conexión. (nil, nil): la tiene otra
-// instancia, hay que volver a intentar más tarde.
+// acquireFunc tries to take the connection. (nil, nil): another
+// instance holds it, try again later.
 type acquireFunc func(ctx context.Context) (*active, error)
 
-// relay es lo que ve el servidor MCP en lugar del cliente de WhatsApp.
-// Solo una instancia de wa-mcp puede tener la conexión; las demás
-// arrancan sin ella y la toman solas cuando la primera termina. No hay
-// comunicación entre procesos: el único punto en común es el lock.
+// relay is what the MCP server sees in place of the WhatsApp client.
+// Only one wa-mcp instance can hold the connection; the others start
+// without it and take it by themselves when the first one exits. There is
+// no communication between processes: the only shared point is the lock.
 type relay struct {
 	mu      sync.RWMutex
 	cur     *active
-	lostTo  string // quién nos sacó la conexión con take_over
-	waiting bool   // hay un goroutine esperando el lock
+	lostTo  string // who took the connection from us with take_over
+	waiting bool   // a goroutine is waiting for the lock
 
 	ctx     context.Context
 	acquire acquireFunc
 	every   time.Duration
-	acqMu   sync.Mutex // un solo acquire a la vez dentro del proceso
+	acqMu   sync.Mutex // one acquire at a time within the process
 
-	// askRelease le pide a quien tiene la conexión que la suelte y
-	// devuelve cómo nombrarlo. holderName describe a quién la tiene.
-	// Pueden ser nil (en tests): no hay relevo activo.
+	// askRelease asks whoever holds the connection to release it and
+	// returns how to name them. holderName describes who holds it.
+	// They can be nil (in tests): there is no active handover.
 	askRelease func() (string, error)
 	holderName func() string
 }
 
-// Cuánto espera take_over a que la otra instancia suelte el lock.
+// How long take_over waits for the other instance to release the lock.
 var takeOverWait = 15 * time.Second
 
 func (r *relay) get() *active {
@@ -83,9 +83,9 @@ func (r *relay) set(a *active) {
 	r.mu.Unlock()
 }
 
-// start hace un primer intento y, si la conexión la tiene otro, sigue
-// intentando en segundo plano hasta que ctx termine. Un error del primer
-// intento es fatal, como cualquier otro error de arranque.
+// start makes a first attempt and, if someone else holds the connection,
+// keeps trying in the background until ctx ends. An error on the first
+// attempt is fatal, like any other startup error.
 func (r *relay) start(ctx context.Context, acquire acquireFunc, every time.Duration) error {
 	r.ctx, r.acquire, r.every = ctx, acquire, every
 	a, err := acquire(ctx)
@@ -101,8 +101,8 @@ func (r *relay) start(ctx context.Context, acquire acquireFunc, every time.Durat
 	return nil
 }
 
-// tryTake intenta tomar el lock una vez. true si ahora la conexión es
-// de esta instancia.
+// tryTake tries to take the lock once. true if the connection now
+// belongs to this instance.
 func (r *relay) tryTake() (bool, error) {
 	r.acqMu.Lock()
 	defer r.acqMu.Unlock()
@@ -113,7 +113,7 @@ func (r *relay) tryTake() (bool, error) {
 	if err != nil || a == nil {
 		return false, err
 	}
-	// Si justo se está cerrando, no dejar la conexión abierta.
+	// If it is shutting down right now, do not leave the connection open.
 	if r.ctx.Err() != nil {
 		a.close()
 		return false, r.ctx.Err()
@@ -124,7 +124,7 @@ func (r *relay) tryTake() (bool, error) {
 	return true, nil
 }
 
-// wait reintenta en segundo plano hasta tener la conexión.
+// wait retries in the background until it has the connection.
 func (r *relay) wait() {
 	r.mu.Lock()
 	if r.waiting {
@@ -139,8 +139,8 @@ func (r *relay) wait() {
 			r.waiting = false
 			lost := r.cur == nil
 			r.mu.Unlock()
-			// Si la conexión se soltó justo después de tomarla, el pedido
-			// de volver a esperar encontró esta espera todavía marcada.
+			// If the connection was released right after taking it, the request
+			// to wait again found this wait still marked.
 			if lost && r.ctx.Err() == nil {
 				r.wait()
 			}
@@ -169,8 +169,8 @@ func (r *relay) wait() {
 	}()
 }
 
-// release suelta la conexión porque otra sesión la pidió con take_over, y
-// vuelve a esperar como cualquier instancia sin ella.
+// release lets go of the connection because another session asked for it
+// with take_over, and waits again like any instance without it.
 func (r *relay) release(by string) {
 	r.mu.Lock()
 	a := r.cur
@@ -185,8 +185,8 @@ func (r *relay) release(by string) {
 	r.wait()
 }
 
-// TakeOver le pide a la instancia que tiene la conexión que la suelte y
-// la toma. Solo se llama con el sí explícito del usuario.
+// TakeOver asks the instance that holds the connection to release it and
+// takes it. It is only called with the user's explicit yes.
 func (r *relay) TakeOver(ctx context.Context) (string, error) {
 	if a := r.get(); a != nil {
 		if a.notReady != "" {
@@ -234,7 +234,7 @@ func (a *active) close() {
 	}
 }
 
-// Close suelta la conexión y el lock, si los tiene.
+// Close releases the connection and the lock, if it holds them.
 func (r *relay) Close() {
 	r.mu.Lock()
 	a := r.cur
@@ -245,7 +245,7 @@ func (r *relay) Close() {
 	}
 }
 
-// ready devuelve la conexión si se puede usar, o el motivo por el que no.
+// ready returns the connection if it can be used, or the reason why not.
 func (r *relay) ready() (*active, error) {
 	a := r.get()
 	switch {
@@ -257,7 +257,7 @@ func (r *relay) ready() (*active, error) {
 	return a, nil
 }
 
-// reasonNone explica por qué no hay conexión, nombrando a quien la tiene.
+// reasonNone explains why there is no connection, naming whoever holds it.
 func (r *relay) reasonNone() string {
 	r.mu.RLock()
 	lost := r.lostTo
@@ -275,8 +275,8 @@ func (r *relay) reasonNone() string {
 	return reasonOther
 }
 
-// Ready lo consulta el servidor antes de gastar un token de confirmación
-// o un lugar en el límite de envíos.
+// Ready is checked by the server before it spends a confirmation token
+// or a slot in the send rate limit.
 func (r *relay) Ready() error {
 	_, err := r.ready()
 	return err

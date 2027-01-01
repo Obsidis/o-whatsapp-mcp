@@ -1,4 +1,4 @@
-// Package config resuelve las rutas de datos y garantiza sus permisos.
+// Package config resolves the data paths and enforces their permissions.
 package config
 
 import (
@@ -15,7 +15,7 @@ const (
 	filePerm = 0o600
 )
 
-// Paths agrupa todas las rutas dentro de la carpeta de datos.
+// Paths groups all the paths inside the data directory.
 type Paths struct {
 	Dir        string
 	SessionDB  string
@@ -26,7 +26,7 @@ type Paths struct {
 	Lock       string
 }
 
-// DefaultDir devuelve ~/.local/share/wa-mcp.
+// DefaultDir returns ~/.local/share/wa-mcp.
 func DefaultDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -35,10 +35,10 @@ func DefaultDir() (string, error) {
 	return filepath.Join(home, ".local", "share", "wa-mcp"), nil
 }
 
-// Prepare crea la carpeta de datos (0700) y los archivos (0600) si no
-// existen, y corrige los permisos si ya existían con otros más abiertos.
-// También fija umask 0077 para que los archivos auxiliares de SQLite
-// (-wal, -shm) nazcan privados.
+// Prepare creates the data directory (0700) and the files (0600) if they
+// do not exist, and fixes the permissions if they already existed with
+// looser ones. It also sets umask 0077 so that SQLite's auxiliary files
+// (-wal, -shm) are created private.
 func Prepare(dir string) (Paths, error) {
 	if dir == "" {
 		return Paths{}, errors.New("the data directory is empty")
@@ -47,7 +47,7 @@ func Prepare(dir string) (Paths, error) {
 	if err != nil {
 		return Paths{}, err
 	}
-	// La ruta termina dentro de un URI de SQLite: estos caracteres lo romperían.
+	// The path ends up inside a SQLite URI: these characters would break it.
 	if strings.ContainsAny(abs, "?#%") {
 		return Paths{}, fmt.Errorf("the data directory path cannot contain ?, # or %%: %s", abs)
 	}
@@ -80,7 +80,7 @@ func Prepare(dir string) (Paths, error) {
 	if err := EnsurePrivateFile(p.Blocklist, []byte(blocklistHeader)); err != nil {
 		return Paths{}, err
 	}
-	// Archivos auxiliares de SQLite que puedan haber quedado de antes.
+	// SQLite auxiliary files that may be left over from before.
 	for _, db := range []string{p.SessionDB, p.MessagesDB} {
 		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 			if _, err := os.Stat(db + suffix); err == nil {
@@ -91,8 +91,9 @@ func Prepare(dir string) (Paths, error) {
 	return p, nil
 }
 
-// EnsurePrivateFile crea el archivo con 0600 (con contenido inicial
-// opcional) o, si ya existe, le corrige los permisos sin tocar el contenido.
+// EnsurePrivateFile creates the file with 0600 (with optional initial
+// content) or, if it already exists, fixes its permissions without
+// touching the content.
 func EnsurePrivateFile(path string, initial []byte) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, filePerm)
 	switch {
@@ -108,8 +109,8 @@ func EnsurePrivateFile(path string, initial []byte) error {
 	case !errors.Is(err, os.ErrExist):
 		return fmt.Errorf("cannot create %s: %w", path, err)
 	}
-	// Nunca seguir un enlace: chmod y la apertura posterior actuarían
-	// sobre un archivo fuera de la carpeta de datos.
+	// Never follow a link: chmod and the later open would act on a file
+	// outside the data directory.
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return err

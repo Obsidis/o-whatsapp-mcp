@@ -5,8 +5,8 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # Una vez por semana, para enterarse de vulnerabilidades nuevas aunque
-    # no haya cambios.
+    # Once a week, to learn about new vulnerabilities even when nothing
+    # changed.
     - cron: "0 6 * * 1"
 
 permissions:

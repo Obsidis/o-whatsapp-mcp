@@ -56,7 +56,7 @@ func newWorker(t *testing.T, c *Client, d *fakeDownload, cfg MediaConfig) *media
 		now: func() time.Time { return time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC) }}
 }
 
-// sh arma un comando de prueba: el script recibe la ruta del archivo en $0.
+// sh builds a test command: the script receives the file path in $0.
 func sh(script string) []string { return []string{"sh", "-c", script} }
 
 func tmpFiles(t *testing.T, w *mediaWorker) []string {
@@ -72,7 +72,7 @@ func TestVoiceNoteIsTranscribedLocally(t *testing.T) {
 	c.onMessage(ctx, msg(mom, mom, "T1", txt("hola")))
 
 	d := &fakeDownload{data: []byte("OggS fake audio bytes")}
-	// El comando comprueba que recibe el archivo con el contenido bajado.
+	// The command checks that it receives the file with the downloaded content.
 	w := newWorker(t, c, d, MediaConfig{AudioCmd: sh(`grep -q OggS "$0" && echo "  llego en diez minutos  "`)})
 
 	did, err := w.step(ctx)
@@ -83,13 +83,13 @@ func TestVoiceNoteIsTranscribedLocally(t *testing.T) {
 	if got["V1"] != "[voice note]\n[transcribed locally] llego en diez minutos" {
 		t.Fatalf("%q", got["V1"])
 	}
-	// El audio no queda en disco.
+	// The audio is not left on disk.
 	if files := tmpFiles(t, w); len(files) != 0 {
-		t.Fatalf("quedaron archivos temporales: %v", files)
+		t.Fatalf("temporary files were left behind: %v", files)
 	}
-	// Nada más que hacer: no vuelve a bajar.
+	// Nothing else to do: it does not download again.
 	if did, _ := w.step(ctx); did || d.calls != 1 {
-		t.Fatalf("did=%v descargas=%d", did, d.calls)
+		t.Fatalf("did=%v downloads=%d", did, d.calls)
 	}
 }
 
@@ -99,12 +99,12 @@ func TestImagesOnlyWhenEnabled(t *testing.T) {
 	c.onMessage(ctx, msg(mom, mom, "I1", imageMsg("la torta")))
 
 	d := &fakeDownload{data: []byte("jpeg")}
-	// Solo audio configurado: la imagen ni se baja.
+	// Only audio configured: the image is not even downloaded.
 	w := newWorker(t, c, d, MediaConfig{AudioCmd: sh(`echo x`)})
 	if did, _ := w.step(ctx); did || d.calls != 0 {
-		t.Fatalf("no debería bajar imágenes: did=%v descargas=%d", did, d.calls)
+		t.Fatalf("should not download images: did=%v downloads=%d", did, d.calls)
 	}
-	// Con el comando de imágenes, sí; el epígrafe original se conserva.
+	// With the image command, it is; the original caption is kept.
 	w = newWorker(t, c, d, MediaConfig{ImageCmd: sh(`case "$0" in *.jpg) echo "a chocolate cake";; esac`)})
 	if did, err := w.step(ctx); err != nil || !did {
 		t.Fatalf("%v %v", did, err)
@@ -124,7 +124,7 @@ func TestMediaLimitsAndFailures(t *testing.T) {
 		return m
 	}
 
-	t.Run("demasiado largo o grande: se descarta sin bajar", func(t *testing.T) {
+	t.Run("too long or too large: discarded without downloading", func(t *testing.T) {
 		c, st := newClient(t, nil)
 		c.onMessage(ctx, msg(mom, mom, "L1", audioMsg(3600, 4000)))
 		c.onMessage(ctx, msg(mom, mom, "L2", audioMsg(5, 500<<20)))
@@ -133,11 +133,11 @@ func TestMediaLimitsAndFailures(t *testing.T) {
 		w.step(ctx)
 		w.step(ctx)
 		if d.calls != 0 || status(st)[store.MediaSkipped] != 2 {
-			t.Fatalf("descargas=%d estados=%v", d.calls, status(st))
+			t.Fatalf("downloads=%d statuses=%v", d.calls, status(st))
 		}
 	})
 
-	t.Run("el tamaño declarado miente: se descarta al bajar", func(t *testing.T) {
+	t.Run("the declared size lies: discarded on download", func(t *testing.T) {
 		c, st := newClient(t, nil)
 		c.onMessage(ctx, msg(mom, mom, "B1", audioMsg(5, 100)))
 		d := &fakeDownload{data: make([]byte, 2000)}
@@ -148,7 +148,7 @@ func TestMediaLimitsAndFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("ya no está en WhatsApp", func(t *testing.T) {
+	t.Run("no longer on WhatsApp", func(t *testing.T) {
 		c, st := newClient(t, nil)
 		c.onMessage(ctx, msg(mom, mom, "G1", audioMsg(5, 100)))
 		w := newWorker(t, c, &fakeDownload{err: errMediaGone}, MediaConfig{AudioCmd: sh(`echo x`)})
@@ -158,7 +158,7 @@ func TestMediaLimitsAndFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("sin conexión no cuenta como intento", func(t *testing.T) {
+	t.Run("no connection does not count as an attempt", func(t *testing.T) {
 		c, st := newClient(t, nil)
 		c.onMessage(ctx, msg(mom, mom, "N1", audioMsg(5, 100)))
 		w := newWorker(t, c, &fakeDownload{err: errNotReady}, MediaConfig{AudioCmd: sh(`echo x`)})
@@ -172,29 +172,29 @@ func TestMediaLimitsAndFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("el comando falla: reintenta y abandona, sin dejar el archivo", func(t *testing.T) {
+	t.Run("the command fails: retries and gives up, without leaving the file", func(t *testing.T) {
 		c, st := newClient(t, nil)
 		c.onMessage(ctx, msg(mom, mom, "F1", audioMsg(5, 100)))
 		w := newWorker(t, c, &fakeDownload{data: []byte("x")}, MediaConfig{AudioCmd: sh(`echo "texto parcial secreto"; exit 3`), MaxAttempts: 2})
 		w.step(ctx)
 		if status(st)[store.MediaPending] != 1 {
-			t.Fatalf("después de 1 fallo debería seguir pendiente: %v", status(st))
+			t.Fatalf("after 1 failure it should stay pending: %v", status(st))
 		}
 		w.step(ctx)
 		if status(st)[store.MediaFailed] != 1 || len(tmpFiles(t, w)) != 0 {
 			t.Fatalf("%v %v", status(st), tmpFiles(t, w))
 		}
-		// La salida de un comando fallido no llega al mensaje.
+		// The output of a failed command does not reach the message.
 		if got := texts(t, st, mom.String())["F1"]; got != "[voice note]" {
 			t.Fatalf("%q", got)
 		}
 	})
 
-	t.Run("al cortar por tiempo también termina lo que el comando lanzó", func(t *testing.T) {
+	t.Run("a timeout also kills what the command started", func(t *testing.T) {
 		c, _ := newClient(t, nil)
 		c.onMessage(ctx, msg(mom, mom, "S2", audioMsg(5, 100)))
 		pidFile := filepath.Join(t.TempDir(), "pid")
-		// Como un script que corre otro programa adentro.
+		// Like a script that runs another program inside.
 		script := `sleep 30 & echo $! > ` + pidFile + `; wait`
 		w := newWorker(t, c, &fakeDownload{data: []byte("x")}, MediaConfig{AudioCmd: sh(script), Timeout: 300 * time.Millisecond, MaxAttempts: 1})
 		w.step(ctx)
@@ -210,30 +210,30 @@ func TestMediaLimitsAndFailures(t *testing.T) {
 		for syscall.Kill(pid, 0) == nil {
 			if time.Now().After(deadline) {
 				syscall.Kill(pid, syscall.SIGKILL)
-				t.Fatalf("el proceso hijo %d siguió corriendo", pid)
+				t.Fatalf("child process %d kept running", pid)
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
 	})
 
-	t.Run("el comando se cuelga: se corta por tiempo", func(t *testing.T) {
+	t.Run("the command hangs: it is cut off by the timeout", func(t *testing.T) {
 		c, st := newClient(t, nil)
 		c.onMessage(ctx, msg(mom, mom, "S1", audioMsg(5, 100)))
 		w := newWorker(t, c, &fakeDownload{data: []byte("x")}, MediaConfig{AudioCmd: sh(`sleep 30`), Timeout: 200 * time.Millisecond, MaxAttempts: 1})
 		start := time.Now()
 		w.step(ctx)
 		if time.Since(start) > 10*time.Second || status(st)[store.MediaFailed] != 1 || len(tmpFiles(t, w)) != 0 {
-			t.Fatalf("tardó %v, estados %v", time.Since(start), status(st))
+			t.Fatalf("took %v, statuses %v", time.Since(start), status(st))
 		}
 	})
 
-	t.Run("salida enorme o vacía", func(t *testing.T) {
+	t.Run("huge or empty output", func(t *testing.T) {
 		c, st := newClient(t, nil)
 		c.onMessage(ctx, msg(mom, mom, "H1", audioMsg(5, 100)))
 		w := newWorker(t, c, &fakeDownload{data: []byte("x")}, MediaConfig{AudioCmd: sh(`yes palabra | head -c 5000000`)})
 		w.step(ctx)
 		if got := texts(t, st, mom.String())["H1"]; len(got) > maxTextBytes+200 || !strings.HasSuffix(got, truncatedMark) {
-			t.Fatalf("texto de %d bytes", len(got))
+			t.Fatalf("text of %d bytes", len(got))
 		}
 		c.onMessage(ctx, msg(mom, mom, "E1", audioMsg(5, 100)))
 		w = newWorker(t, c, &fakeDownload{data: []byte("x")}, MediaConfig{AudioCmd: sh(`true`)})
@@ -256,8 +256,8 @@ func TestMediaIsNotQueuedForProtectedMessages(t *testing.T) {
 	eph.IsEphemeral = true
 	c.onMessage(ctx, vo)
 	c.onMessage(ctx, eph)
-	c.onMessage(ctx, msg(evil, evil, "B1", audioMsg(5, 100))) // chat excluido
-	// Datos de descarga inválidos.
+	c.onMessage(ctx, msg(evil, evil, "B1", audioMsg(5, 100))) // excluded chat
+	// Invalid download data.
 	bad := audioMsg(5, 100)
 	bad.AudioMessage.MediaKey = []byte("corta")
 	c.onMessage(ctx, msg(mom, mom, "K1", bad))
@@ -268,19 +268,19 @@ func TestMediaIsNotQueuedForProtectedMessages(t *testing.T) {
 	d := &fakeDownload{data: []byte("x")}
 	w := newWorker(t, c, d, MediaConfig{AudioCmd: sh(`echo x`), ImageCmd: sh(`echo x`)})
 	if did, err := w.step(ctx); did || err != nil || d.calls != 0 {
-		t.Fatalf("no debería haber nada para bajar: did=%v err=%v descargas=%d", did, err, d.calls)
+		t.Fatalf("there should be nothing to download: did=%v err=%v downloads=%d", did, err, d.calls)
 	}
 }
 
 func TestConvertRunsWithoutAShell(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tmp")
-	// Un argumento con metacaracteres llega tal cual al programa.
+	// An argument with metacharacters reaches the program as is.
 	out, err := convert(context.Background(), []string{"printf", "%s|%s", "$(id); rm -rf /"}, dir, ".ogg", []byte("x"), 5*time.Second)
 	if err != nil || !strings.HasPrefix(out, "$(id); rm -rf /|"+dir+"/media-") || !strings.HasSuffix(out, ".ogg") {
 		t.Fatalf("%q %v", out, err)
 	}
-	// El archivo es privado mientras existe y la carpeta también.
-	// find -perm es igual en Linux y macOS (stat no lo es).
+	// The file is private while it exists and so is the folder.
+	// find -perm is the same on Linux and macOS (stat is not).
 	out, err = convert(context.Background(), sh(`
 [ -n "$(find "$0" -perm 600)" ] && echo file-private
 [ -n "$(find "$(dirname "$0")" -maxdepth 0 -perm 700)" ] && echo dir-private`), dir, ".jpg", []byte("x"), 5*time.Second)
@@ -288,27 +288,27 @@ func TestConvertRunsWithoutAShell(t *testing.T) {
 		t.Fatalf("%q %v", out, err)
 	}
 	if _, err := convert(context.Background(), nil, dir, ".ogg", nil, time.Second); err == nil {
-		t.Fatal("sin comando debería fallar")
+		t.Fatal("should fail without a command")
 	}
 	if _, err := convert(context.Background(), []string{"/no/existe"}, dir, ".ogg", nil, time.Second); err == nil {
-		t.Fatal("un programa inexistente debería fallar")
+		t.Fatal("a nonexistent program should fail")
 	}
 	if files, _ := os.ReadDir(dir); len(files) != 0 {
-		t.Fatalf("quedaron archivos: %v", files)
+		t.Fatalf("files were left behind: %v", files)
 	}
 }
 
 func TestRunMediaStopsAndIsOffByDefault(t *testing.T) {
 	c, _ := newClient(t, nil)
-	// Sin comandos configurados no hace nada.
+	// With no commands configured it does nothing.
 	done := make(chan struct{})
 	go func() { c.RunMedia(context.Background(), MediaConfig{}); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("RunMedia sin configuración debería volver enseguida")
+		t.Fatal("RunMedia without configuration should return right away")
 	}
-	// Configurado, termina cuando se cancela el contexto.
+	// Configured, it ends when the context is cancelled.
 	ctx, cancel := context.WithCancel(context.Background())
 	done = make(chan struct{})
 	go func() {
@@ -320,15 +320,15 @@ func TestRunMediaStopsAndIsOffByDefault(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
-		t.Fatal("RunMedia no terminó al cancelar")
+		t.Fatal("RunMedia did not end on cancel")
 	}
 	if !errors.Is(ctx.Err(), context.Canceled) {
-		t.Fatal("contexto")
+		t.Fatal("context")
 	}
 }
 
 func TestDownloadIsCappedByRealSize(t *testing.T) {
-	// El archivo de descarga corta al pasar el máximo, sin escribir de más.
+	// The download file stops past the maximum, without writing extra.
 	f, err := os.CreateTemp(t.TempDir(), "media-dl-*")
 	if err != nil {
 		t.Fatal(err)
@@ -339,13 +339,13 @@ func TestDownloadIsCappedByRealSize(t *testing.T) {
 		t.Fatalf("%d %v", n, err)
 	}
 	if _, err := cf.Write([]byte("123")); !errors.Is(err, errTooBig) {
-		t.Fatalf("debería cortar: %v", err)
+		t.Fatalf("should stop: %v", err)
 	}
 	if fi, _ := f.Stat(); fi.Size() != 8 {
-		t.Fatalf("escribió de más: %d", fi.Size())
+		t.Fatalf("wrote too much: %d", fi.Size())
 	}
-	// whatsmeow escribe con io.Copy, que usa ReadFrom si el destino lo
-	// tiene: el límite vale igual por ese camino y por WriteAt.
+	// whatsmeow writes with io.Copy, which uses ReadFrom if the destination
+	// has it: the limit holds the same through that path and through WriteAt.
 	f2, err := os.CreateTemp(t.TempDir(), "media-dl-*")
 	if err != nil {
 		t.Fatal(err)
@@ -353,19 +353,19 @@ func TestDownloadIsCappedByRealSize(t *testing.T) {
 	defer f2.Close()
 	var dst io.Writer = newCappedFile(f2, 10)
 	if _, ok := dst.(io.ReaderFrom); ok {
-		t.Fatal("cappedFile no puede ofrecer ReadFrom: saltea el límite")
+		t.Fatal("cappedFile cannot offer ReadFrom: it skips the limit")
 	}
 	if _, err := io.Copy(dst, bytes.NewReader(make([]byte, 1<<20))); !errors.Is(err, errTooBig) {
-		t.Fatalf("io.Copy debería cortar: %v", err)
+		t.Fatalf("io.Copy should stop: %v", err)
 	}
 	if _, err := dst.(*cappedFile).WriteAt([]byte("123"), 9); !errors.Is(err, errTooBig) {
-		t.Fatalf("WriteAt debería cortar: %v", err)
+		t.Fatalf("WriteAt should stop: %v", err)
 	}
 	if fi, _ := f2.Stat(); fi.Size() > 10 {
-		t.Fatalf("pasaron %d bytes con un máximo de 10", fi.Size())
+		t.Fatalf("%d bytes got through with a maximum of 10", fi.Size())
 	}
 
-	// Un adjunto que declara poco y pesa mucho se descarta, no se reintenta.
+	// An attachment that declares little and weighs a lot is discarded, not retried.
 	ctx := context.Background()
 	c, st := newClient(t, nil)
 	c.onMessage(ctx, msg(mom, mom, "BIG", audioMsg(5, 100)))
@@ -379,6 +379,6 @@ func TestDownloadIsCappedByRealSize(t *testing.T) {
 		t.Fatalf("%v", counts)
 	}
 	if res, _ = w.convertChat(ctx, mom.String(), "", time.Time{}, 1); len(res) != 0 || d.calls != 1 {
-		t.Fatalf("se volvió a bajar: %+v, descargas=%d", res, d.calls)
+		t.Fatalf("it was downloaded again: %+v, downloads=%d", res, d.calls)
 	}
 }

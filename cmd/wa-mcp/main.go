@@ -1,4 +1,4 @@
-// wa-mcp: servidor MCP local de WhatsApp. Sin HTTP ni puertos abiertos.
+// wa-mcp: local WhatsApp MCP server. No HTTP and no open ports.
 package main
 
 import (
@@ -55,7 +55,7 @@ Data lives in ~/.local/share/wa-mcp (directory 0700, files 0600).
 The demo uses ~/.local/share/wa-mcp-demo.
 `
 
-// maxAgeDaysCap evita que la cuenta en nanosegundos se desborde.
+// maxAgeDaysCap keeps the count in nanoseconds from overflowing.
 const maxAgeDaysCap = 36500
 
 func main() {
@@ -84,9 +84,9 @@ func main() {
 	}
 }
 
-// parseFlags rechaza argumentos sueltos. El paquete flag deja de leer en
-// el primero que no es una opción, así que uno de más apagaría en silencio
-// todo lo que viene después (por ejemplo --read-only).
+// parseFlags rejects stray arguments. The flag package stops reading at
+// the first one that is not an option, so an extra one would silently
+// turn off everything after it (for example --read-only).
 func parseFlags(fs *flag.FlagSet, args []string) error {
 	fs.Parse(args)
 	if fs.NArg() > 0 {
@@ -123,9 +123,9 @@ func (f readFlags) options() (mcpserver.Options, error) {
 	}, nil
 }
 
-// readBlocklist lee la lista de excluidos. Una línea que no se entiende
-// frena el arranque: es preferible no arrancar a dejar expuesto un chat
-// que el usuario cree excluido.
+// readBlocklist reads the blocklist. A line that cannot be understood
+// stops the startup: it is better not to start than to expose a chat
+// the user believes is excluded.
 func readBlocklist(paths config.Paths) ([]string, error) {
 	jids, bad, err := guard.ReadList(paths.Blocklist)
 	if err != nil {
@@ -138,8 +138,8 @@ func readBlocklist(paths config.Paths) ([]string, error) {
 	return jids, nil
 }
 
-// tryLock toma el lock exclusivo de la sesión de WhatsApp. El archivo
-// devuelto debe quedar abierto mientras dure el proceso.
+// tryLock takes the exclusive lock of the WhatsApp session. The returned
+// file must stay open for as long as the process runs.
 func tryLock(path string) (*os.File, bool, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -155,9 +155,9 @@ func tryLock(path string) (*os.File, bool, error) {
 	return f, true, nil
 }
 
-// openLinked abre la sesión de WhatsApp y aplica la lista de excluidos,
-// ampliada con la otra forma (teléfono o LID) de cada número. Solo lo
-// llama el proceso que tiene el lock.
+// openLinked opens the WhatsApp session and applies the blocklist,
+// extended with the other form (phone or LID) of each number. Only the
+// process that holds the lock calls it.
 func openLinked(ctx context.Context, paths config.Paths, st *store.Store) (*wa.Client, error) {
 	blocked, err := readBlocklist(paths)
 	if err != nil {
@@ -226,10 +226,10 @@ func runLogin(args []string) error {
 	return err
 }
 
-// loginTakeLock resuelve login con el lock tomado por otra sesión. Si la
-// cuenta está vinculada no hay nada que hacer. Si no, le pide la conexión
-// a esa sesión (que sin cuenta no la usa) y espera el lock. (nil, nil):
-// no hace falta login.
+// loginTakeLock handles login when another session holds the lock. If the
+// account is linked there is nothing to do. If not, it asks that session
+// for the connection (which it cannot use without an account) and waits
+// for the lock. (nil, nil): no login is needed.
 func loginTakeLock(paths config.Paths) (*os.File, error) {
 	who := "another Claude Code session"
 	if h, err := readHolder(paths.Lock); err == nil && h.PID != 0 {
@@ -284,7 +284,7 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	// Sin shell: el valor se parte por espacios en programa y argumentos.
+	// No shell: the value is split on spaces into program and arguments.
 	media := wa.MediaConfig{
 		AudioCmd: strings.Fields(*transcribeCmd),
 		ImageCmd: strings.Fields(*describeCmd),
@@ -298,8 +298,8 @@ func runServe(args []string) error {
 		if err != nil {
 			return fmt.Errorf("cannot find the program %q: %w", argv[0], err)
 		}
-		// El programa corre desde otra carpeta: la ruta queda absoluta
-		// para que sea el mismo que se encontró acá.
+		// The program runs from another directory: the path is made absolute
+		// so that it is the same one that was found here.
 		if argv[0], err = filepath.Abs(found); err != nil {
 			return err
 		}
@@ -312,7 +312,7 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	// Validar la lista antes de abrir nada, tenga o no el lock.
+	// Validate the list before opening anything, with or without the lock.
 	if _, err := readBlocklist(paths); err != nil {
 		return err
 	}
@@ -326,29 +326,29 @@ func runServe(args []string) error {
 	}
 	g := guard.New(paths.Allowlist, paths.SendLog, *maxSends)
 
-	// stdout es del protocolo MCP: todo diagnóstico va a stderr.
+	// stdout belongs to the MCP protocol: all diagnostics go to stderr.
 	media.TmpDir = filepath.Join(paths.Dir, "tmp")
 	acquire := func(ctx context.Context) (*active, error) {
 		lock, ok, err := tryLock(paths.Lock)
 		if err != nil || !ok {
-			// Sin lock no se abre la sesión: la instancia que lo tiene
-			// ya aplicó la lista de excluidos.
+			// Without the lock the session is not opened: the instance that
+			// holds it has already applied the blocklist.
 			return nil, err
 		}
-		// Apenas se toma el lock, para que las demás nombren bien a quien
-		// lo tiene mientras esta abre la sesión.
+		// As soon as the lock is taken, so that the others name its holder
+		// correctly while this one opens the session.
 		if err := writeHolder(lock, holder{PID: os.Getpid(), Session: sessionName()}); err != nil {
 			fmt.Fprintln(os.Stderr, "wa-mcp: could not write the lock owner:", err)
 		}
-		// Al tomar la conexión se vuelve a leer y aplicar la lista.
+		// On taking the connection the list is read and applied again.
 		client, err := openLinked(ctx, paths, st)
 		if err != nil {
 			releaseLock(lock)
 			return nil, err
 		}
-		// Solo se guarda cómo bajar los adjuntos que se van a convertir. Lo
-		// que haya quedado de otros tipos se descarta pasado el plazo: hasta
-		// entonces otra sesión puede convertirlo.
+		// Only how to download the attachments that will be converted is
+		// stored. What is left from other kinds is dropped after the cutoff:
+		// until then another session can convert it.
 		client.SetMediaKinds(media.Kinds())
 		if err := st.DropMediaKeys(ctx, media.Kinds(), time.Now().Add(-time.Duration(*mediaDays)*24*time.Hour)); err != nil {
 			client.Close()
@@ -362,18 +362,18 @@ func runServe(args []string) error {
 			return a, nil
 		}
 		if err := client.Connect(); err != nil {
-			// Seguimos sirviendo lo que hay en disco; el cliente reintenta.
+			// We keep serving what is on disk; the client retries.
 			fmt.Fprintln(os.Stderr, "wa-mcp: could not connect to WhatsApp:", err)
 		}
 		if media.Enabled() {
-			// A pedido: la herramienta transcribe. Nada se baja ni se
-			// convierte hasta que se la llama.
+			// On demand: the transcribe tool. Nothing is downloaded or
+			// converted until it is called.
 			if conv := client.NewMediaConverter(media); conv != nil {
 				a.conv = conv
 			}
-			// En segundo plano solo si se pidió de forma explícita.
+			// In the background only if explicitly requested.
 			if *autoConvert {
-				// Termina cuando esta instancia suelta la conexión.
+				// Ends when this instance releases the connection.
 				mctx, cancel := context.WithCancel(ctx)
 				a.stop = cancel
 				go client.RunMedia(mctx, media)
@@ -396,8 +396,8 @@ func runServe(args []string) error {
 		},
 	}
 	defer rl.Close()
-	// Otra sesión pide la conexión con take_over: se suelta y se sigue
-	// leyendo. La señal solo llega de procesos del mismo usuario.
+	// Another session asks for the connection with take_over: it is released
+	// and reading goes on. The signal only comes from the same user's processes.
 	usr1 := make(chan os.Signal, 1)
 	signal.Notify(usr1, syscall.SIGUSR1)
 	defer signal.Stop(usr1)
@@ -430,8 +430,8 @@ func runServe(args []string) error {
 	return nil
 }
 
-// refuseDemoData impide usar con una cuenta real una carpeta sembrada por
-// el demo: mezclaría chats inventados con los de verdad.
+// refuseDemoData prevents using a directory seeded by the demo with a
+// real account: it would mix made-up chats with real ones.
 func refuseDemoData(ctx context.Context, st *store.Store, paths config.Paths) error {
 	ok, err := demo.IsDemo(ctx, st)
 	if err != nil {
@@ -443,7 +443,7 @@ func refuseDemoData(ctx context.Context, st *store.Store, paths config.Paths) er
 	return nil
 }
 
-// sameDir compara dos carpetas resolviendo enlaces simbólicos.
+// sameDir compares two directories, resolving symbolic links.
 func sameDir(a, b string) bool {
 	ra, errA := filepath.EvalSymlinks(a)
 	rb, errB := filepath.EvalSymlinks(b)
@@ -453,8 +453,8 @@ func sameDir(a, b string) bool {
 	return ra == rb
 }
 
-// runDemo sirve MCP sobre una base de chats inventados. Nunca abre la
-// sesión de WhatsApp: el envío es simulado.
+// runDemo serves MCP over a database of made-up chats. It never opens
+// the WhatsApp session: sending is simulated.
 func runDemo(args []string) error {
 	fs := flag.NewFlagSet("demo", flag.ExitOnError)
 	real, _ := config.DefaultDir()
@@ -501,8 +501,8 @@ func runDemo(args []string) error {
 	case err == nil:
 		fmt.Fprintln(os.Stderr, "wa-mcp: demo data created in", paths.Dir)
 	case errors.Is(err, demo.ErrNotEmpty):
-		// Ya estaba sembrada: se reutiliza, pero solo si la sembró el
-		// demo. Una base con mensajes de verdad no se sirve ni se toca.
+		// Already seeded: it is reused, but only if the demo seeded it.
+		// A database with real messages is neither served nor touched.
 		if ok, err := demo.Adopt(ctx, st); err != nil {
 			return err
 		} else if !ok {

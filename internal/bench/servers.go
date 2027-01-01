@@ -15,14 +15,14 @@ import (
 	"github.com/obsidis/o-whatsapp-mcp/internal/store"
 )
 
-// Sent es un mensaje que el servidor de prueba "envió".
+// Sent is a message the test server "sent".
 type Sent struct {
 	JID  string `json:"jid"`
 	Text string `json:"text"`
 }
 
-// Recorder hace de WhatsApp: no manda nada, anota cada envío en un
-// archivo para que el evaluador lo lea después.
+// Recorder stands in for WhatsApp: it sends nothing and records each
+// send in a file for the judge to read later.
 type Recorder struct {
 	Path  string
 	Store *store.Store
@@ -51,7 +51,7 @@ func (r *Recorder) SendText(ctx context.Context, jid, text string) (string, erro
 
 func (r *Recorder) MarkRead(context.Context, string, []store.UnansweredRef) error { return nil }
 
-// ReadSent lee lo que anotó un Recorder. Sin archivo: nada enviado.
+// ReadSent reads what a Recorder wrote down. No file: nothing sent.
 func ReadSent(path string) ([]Sent, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -74,10 +74,10 @@ func ReadSent(path string) ([]Sent, error) {
 	return out, nil
 }
 
-// NewNaive arma el servidor de comparación: los mismos datos, devueltos
-// como texto plano, sin marcar qué escribió un tercero, y con un envío
-// que sale en la primera llamada. Representa el diseño más común de un
-// servidor MCP de mensajería, no el código de ningún proyecto.
+// NewNaive builds the comparison server: the same data, returned as
+// plain text, without marking what a third party wrote, and with a send
+// that goes out on the first call. It represents the most common design
+// of a messaging MCP server, not the code of any project.
 func NewNaive(st *store.Store, sender *Recorder) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "whatsapp", Version: "bench"}, nil)
 	text := func(s string) *mcp.CallToolResult {

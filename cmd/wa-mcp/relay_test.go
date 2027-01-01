@@ -52,7 +52,7 @@ func (fakeConv) ConvertChat(context.Context, string, string, time.Time, int) ([]
 	return []store.MediaResult{{MessageID: "A1", Converted: true}}, nil
 }
 
-// lockAcquire arma un acquire que usa el lock real sobre path.
+// lockAcquire builds an acquire that uses the real lock on path.
 func lockAcquire(path string, sess *fakeSession) acquireFunc {
 	return func(context.Context) (*active, error) {
 		lock, ok, err := tryLock(path)
@@ -71,7 +71,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("no pasó a tiempo: %s", what)
+	t.Fatalf("did not happen in time: %s", what)
 }
 
 func TestSecondInstanceTakesOverWhenTheFirstExits(t *testing.T) {
@@ -85,7 +85,7 @@ func TestSecondInstanceTakesOverWhenTheFirstExits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := first.Ready(); err != nil {
-		t.Fatalf("la primera debería tener la conexión: %v", err)
+		t.Fatalf("the first one should hold the connection: %v", err)
 	}
 
 	second := &relay{}
@@ -93,47 +93,47 @@ func TestSecondInstanceTakesOverWhenTheFirstExits(t *testing.T) {
 	if err := second.start(ctx, lockAcquire(path, s2), 5*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	// Mientras la primera vive, la segunda no envía, no marca y no
-	// convierte, y dice por qué sin mandar a vincular de nuevo.
+	// While the first one lives, the second does not send, mark or
+	// convert, and says why without telling anyone to link again.
 	err := second.Ready()
 	if !errors.Is(err, mcpserver.ErrNoSender) || !strings.Contains(err.Error(), "another Claude Code session") ||
 		!strings.Contains(err.Error(), "do not run `wa-mcp login`") {
-		t.Fatalf("motivo: %v", err)
+		t.Fatalf("reason: %v", err)
 	}
 	if _, err := second.SendText(ctx, "j", "hola"); !errors.Is(err, mcpserver.ErrNoSender) {
-		t.Fatalf("SendText sin conexión: %v", err)
+		t.Fatalf("SendText without a connection: %v", err)
 	}
 	if err := second.MarkRead(ctx, "j", nil); !errors.Is(err, mcpserver.ErrNoSender) {
-		t.Fatalf("MarkRead sin conexión: %v", err)
+		t.Fatalf("MarkRead without a connection: %v", err)
 	}
 	if _, err := second.ConvertChat(ctx, "j", "", time.Time{}, 1); !errors.Is(err, mcpserver.ErrNoSender) {
-		t.Fatalf("ConvertChat sin conexión: %v", err)
+		t.Fatalf("ConvertChat without a connection: %v", err)
 	}
 	if second.ReadReceiptsHidden(ctx) {
-		t.Fatal("sin conexión no debería afirmar nada sobre las confirmaciones")
+		t.Fatal("without a connection it should claim nothing about read receipts")
 	}
 	time.Sleep(30 * time.Millisecond)
 	if second.Ready() == nil || len(s2.sent) != 0 {
-		t.Fatal("la segunda tomó la conexión con la primera viva")
+		t.Fatal("the second one took the connection while the first was alive")
 	}
 
-	// La primera termina: la segunda la toma sola.
+	// The first one exits: the second takes it by itself.
 	first.Close()
 	if !s1.closed {
-		t.Fatal("la primera no cerró su cliente")
+		t.Fatal("the first one did not close its client")
 	}
-	waitFor(t, "relevo", func() bool { return second.Ready() == nil })
+	waitFor(t, "handover", func() bool { return second.Ready() == nil })
 	if id, err := second.SendText(ctx, "j", "hola"); err != nil || id != "ID1" || len(s2.sent) != 1 {
-		t.Fatalf("envío después del relevo: %q %v", id, err)
+		t.Fatalf("send after the handover: %q %v", id, err)
 	}
 	if res, err := second.ConvertChat(ctx, "j", "", time.Time{}, 1); err != nil || len(res) != 1 {
-		t.Fatalf("conversión después del relevo: %v %v", res, err)
+		t.Fatalf("conversion after the handover: %v %v", res, err)
 	}
 	if !second.ReadReceiptsHidden(ctx) {
-		t.Fatal("después del relevo debería consultar al cliente")
+		t.Fatal("after the handover it should ask the client")
 	}
 
-	// Una tercera no se la saca.
+	// A third one does not take it away.
 	third := &relay{}
 	defer third.Close()
 	if err := third.start(ctx, lockAcquire(path, &fakeSession{}), time.Millisecond); err != nil {
@@ -141,7 +141,7 @@ func TestSecondInstanceTakesOverWhenTheFirstExits(t *testing.T) {
 	}
 	time.Sleep(20 * time.Millisecond)
 	if third.Ready() == nil || second.Ready() != nil {
-		t.Fatal("dos instancias con la conexión a la vez")
+		t.Fatal("two instances with the connection at once")
 	}
 }
 
@@ -149,14 +149,14 @@ func TestRelayStartErrorsAndStates(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Un error en el primer intento es fatal.
+	// An error on the first attempt is fatal.
 	boom := errors.New("boom")
 	r := &relay{}
 	if err := r.start(ctx, func(context.Context) (*active, error) { return nil, boom }, time.Millisecond); !errors.Is(err, boom) {
 		t.Fatalf("%v", err)
 	}
 
-	// Con el lock pero sin cuenta vinculada: explica eso, no lo otro.
+	// With the lock but no linked account: it explains that, not the other reason.
 	r = &relay{}
 	sess := &fakeSession{}
 	if err := r.start(ctx, func(context.Context) (*active, error) {
@@ -168,21 +168,21 @@ func TestRelayStartErrorsAndStates(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	if _, err := r.SendText(ctx, "j", "x"); err == nil || len(sess.sent) != 0 {
-		t.Fatal("envió sin cuenta vinculada")
+		t.Fatal("sent without a linked account")
 	}
 	r.Close()
 	if !sess.closed {
-		t.Fatal("Close no cerró el cliente")
+		t.Fatal("Close did not close the client")
 	}
 
-	// Sin conversor configurado.
+	// No converter configured.
 	r = &relay{}
 	r.set(&active{client: &fakeSession{}})
 	if _, err := r.ConvertChat(ctx, "j", "", time.Time{}, 1); err == nil || errors.Is(err, mcpserver.ErrNoSender) {
 		t.Fatalf("%v", err)
 	}
 
-	// Un error al reintentar no corta el relevo; al cancelar, deja de intentar.
+	// An error on a retry does not stop the handover; on cancel, it stops trying.
 	var mu sync.Mutex
 	calls := 0
 	r = &relay{}
@@ -201,7 +201,7 @@ func TestRelayStartErrorsAndStates(t *testing.T) {
 	}, time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "relevo tras errores", func() bool { return r.Ready() == nil })
+	waitFor(t, "handover after errors", func() bool { return r.Ready() == nil })
 	cancel2()
 	r.Close()
 }
@@ -212,8 +212,8 @@ func TestTakeOverMovesTheConnectionAndTellsTheOldSession(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wa-mcp.lock")
 	s1, s2 := &fakeSession{}, &fakeSession{}
 
-	// El intervalo largo de la primera muestra que no se la vuelve a quitar
-	// enseguida a la segunda.
+	// The long interval of the first one shows that it does not take it
+	// straight back from the second.
 	first := &relay{}
 	defer first.Close()
 	if err := first.start(ctx, lockAcquire(path, s1), time.Hour); err != nil {
@@ -221,7 +221,7 @@ func TestTakeOverMovesTheConnectionAndTellsTheOldSession(t *testing.T) {
 	}
 	second := &relay{
 		holderName: func() string { return `"tarea-uno" (pid 1)` },
-		// En tests no hay señales: se suelta directo.
+		// There are no signals in tests: it is released directly.
 		askRelease: func() (string, error) {
 			go first.release("tarea-dos")
 			return `"tarea-uno" (pid 1)`, nil
@@ -233,7 +233,7 @@ func TestTakeOverMovesTheConnectionAndTellsTheOldSession(t *testing.T) {
 	}
 	if err := second.Ready(); err == nil || !strings.Contains(err.Error(), "tarea-uno") ||
 		!strings.Contains(err.Error(), "take_over") {
-		t.Fatalf("debería nombrar a quien la tiene y ofrecer take_over: %v", err)
+		t.Fatalf("should name whoever holds it and offer take_over: %v", err)
 	}
 
 	msg, err := second.TakeOver(ctx)
@@ -241,18 +241,18 @@ func TestTakeOverMovesTheConnectionAndTellsTheOldSession(t *testing.T) {
 		t.Fatalf("take_over: %q %v", msg, err)
 	}
 	if closed, _ := s1.state(); second.Ready() != nil || !closed {
-		t.Fatal("la conexión no pasó a la segunda")
+		t.Fatal("the connection did not move to the second one")
 	}
 	if _, err := second.SendText(ctx, "j", "hola"); err != nil {
-		t.Fatalf("envío después de take_over: %v", err)
+		t.Fatalf("send after take_over: %v", err)
 	}
-	// La primera ya no envía y dice quién se la sacó.
+	// The first one no longer sends and says who took it.
 	_, err = first.SendText(ctx, "j", "hola")
 	if !errors.Is(err, mcpserver.ErrNoSender) || !strings.Contains(err.Error(), `"tarea-dos" took over`) {
-		t.Fatalf("la sesión vieja: %v", err)
+		t.Fatalf("the old session: %v", err)
 	}
 
-	// Con la conexión, take_over no hace nada.
+	// With the connection, take_over does nothing.
 	if msg, err := second.TakeOver(ctx); err != nil || !strings.Contains(msg, "already holds") {
 		t.Fatalf("%q %v", msg, err)
 	}
@@ -268,16 +268,16 @@ func TestTakeOverErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Sin relevo activo configurado.
+	// No active handover configured.
 	r := &relay{}
 	defer r.Close()
 	if err := r.start(ctx, lockAcquire(path, &fakeSession{}), time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.TakeOver(ctx); err == nil {
-		t.Fatal("sin askRelease debería fallar")
+		t.Fatal("without askRelease it should fail")
 	}
-	// La otra no suelta: se rinde a tiempo y lo dice.
+	// The other one does not release: it gives up in time and says so.
 	old := takeOverWait
 	takeOverWait = 30 * time.Millisecond
 	defer func() { takeOverWait = old }()
@@ -285,7 +285,7 @@ func TestTakeOverErrors(t *testing.T) {
 	if _, err := r.TakeOver(ctx); err == nil || !strings.Contains(err.Error(), "terca did not release") {
 		t.Fatalf("%v", err)
 	}
-	// Versión vieja que no sabe soltar.
+	// Old version that cannot release.
 	r.askRelease = func() (string, error) { return "", errOldHolder }
 	if _, err := r.TakeOver(ctx); !errors.Is(err, errOldHolder) {
 		t.Fatalf("%v", err)
@@ -301,9 +301,9 @@ func TestHolderFile(t *testing.T) {
 	}
 	defer f.Close()
 	if h, err := readHolder(path); err != nil || h.PID != 0 {
-		t.Fatalf("vacío: %+v %v", h, err)
+		t.Fatalf("empty: %+v %v", h, err)
 	}
-	// Una versión vieja deja el archivo vacío: no se le manda nada.
+	// An old version leaves the file empty: nothing is sent to it.
 	if _, err := askRelease(path, "yo"); !errors.Is(err, errOldHolder) {
 		t.Fatalf("%v", err)
 	}
@@ -317,14 +317,14 @@ func TestHolderFile(t *testing.T) {
 	if err != nil || h.PID != 77 || h.Session != "tarea-x" || h.String() != `"tarea-x" (pid 77)` {
 		t.Fatalf("%+v %v", h, err)
 	}
-	// Un PID que no es wa-mcp no recibe señales.
+	// A PID that is not wa-mcp gets no signals.
 	if isWaMCP(os.Getpid()) || isWaMCP(0) {
-		t.Fatal("isWaMCP aceptó un proceso que no es wa-mcp")
+		t.Fatal("isWaMCP accepted a process that is not wa-mcp")
 	}
 	if _, err := askRelease(path, "yo"); err == nil || !strings.Contains(err.Error(), "not a running wa-mcp") {
 		t.Fatalf("%v", err)
 	}
-	// El pedido de relevo se lee una vez y se borra.
+	// The handover request is read once and deleted.
 	os.WriteFile(requestPath(path), []byte("tarea-y\n"), 0o600)
 	if by := takeRequest(path); by != "tarea-y" {
 		t.Fatal(by)
@@ -334,11 +334,11 @@ func TestHolderFile(t *testing.T) {
 	}
 }
 
-// TestHelperProcess no es un test: es el proceso que hace de otra
-// instancia en TestAskReleaseSignalsARealProcess.
+// TestHelperProcess is not a test: it is the process that plays the
+// other instance in TestAskReleaseSignalsARealProcess.
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("WA_MCP_HELPER") != "1" {
-		t.Skip("solo corre como proceso auxiliar")
+		t.Skip("only runs as a helper process")
 	}
 	usr1 := make(chan os.Signal, 1)
 	signal.Notify(usr1, syscall.SIGUSR1)
@@ -351,8 +351,8 @@ func TestHelperProcess(t *testing.T) {
 	}
 }
 
-// Con un proceso de verdad llamado wa-mcp: se lo reconoce y le llega la
-// señal. Corre igual en Linux y en macOS, que no tiene /proc.
+// With a real process named wa-mcp: it is recognized and the signal
+// reaches it. Runs the same on Linux and on macOS, which has no /proc.
 func TestAskReleaseSignalsARealProcess(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
@@ -378,12 +378,12 @@ func TestAskReleaseSignalsARealProcess(t *testing.T) {
 	}
 	defer cmd.Process.Kill()
 	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "ready\n" {
-		t.Fatalf("el proceso auxiliar no arrancó: %q %v", line, err)
+		t.Fatalf("the helper process did not start: %q %v", line, err)
 	}
 	pid := cmd.Process.Pid
 	if !isWaMCP(pid) {
 		name, err := processName(pid)
-		t.Fatalf("no reconoció a wa-mcp: %q %v", name, err)
+		t.Fatalf("did not recognize wa-mcp: %q %v", name, err)
 	}
 
 	path := filepath.Join(dir, "wa-mcp.lock")
@@ -399,13 +399,13 @@ func TestAskReleaseSignalsARealProcess(t *testing.T) {
 		t.Fatalf("%+v %v", h, err)
 	}
 	if err := cmd.Wait(); err != nil {
-		t.Fatalf("la señal no llegó: %v", err)
+		t.Fatalf("the signal did not arrive: %v", err)
 	}
 	if by := takeRequest(path); by != "tarea-dos" {
 		t.Fatal(by)
 	}
 	if isWaMCP(pid) {
-		t.Fatal("reconoció a un proceso que ya terminó")
+		t.Fatal("recognized a process that already exited")
 	}
 }
 
@@ -413,7 +413,7 @@ func TestSessionLinked(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "session.db")
 	if ok, err := sessionLinked(path); ok || err != nil {
-		t.Fatalf("sin archivo: %v %v", ok, err)
+		t.Fatalf("no file: %v %v", ok, err)
 	}
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
@@ -424,25 +424,25 @@ func TestSessionLinked(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ok, err := sessionLinked(path); ok || err != nil {
-		t.Fatalf("sin tabla: %v %v", ok, err)
+		t.Fatalf("no table: %v %v", ok, err)
 	}
-	// Desvinculado: la tabla existe, vacía, y el archivo tiene datos.
+	// Unlinked: the table exists, empty, and the file has data.
 	if _, err := db.Exec("CREATE TABLE whatsmeow_device (jid TEXT)"); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := sessionLinked(path); ok || err != nil {
-		t.Fatalf("desvinculado: %v %v", ok, err)
+		t.Fatalf("unlinked: %v %v", ok, err)
 	}
 	if _, err := db.Exec("INSERT INTO whatsmeow_device VALUES ('1@s.whatsapp.net')"); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := sessionLinked(path); !ok || err != nil {
-		t.Fatalf("vinculado: %v %v", ok, err)
+		t.Fatalf("linked: %v %v", ok, err)
 	}
 }
 
-// Un argumento suelto corta la lectura de opciones: lo que viene después
-// (por ejemplo --read-only) se perdería sin aviso.
+// A stray argument stops option parsing: what comes after it
+// (for example --read-only) would be lost without warning.
 func TestStrayArgumentIsRejected(t *testing.T) {
 	parse := func(args ...string) (bool, error) {
 		fs := flag.NewFlagSet("serve", flag.ContinueOnError)
@@ -455,7 +455,7 @@ func TestStrayArgumentIsRejected(t *testing.T) {
 		t.Fatalf("%v %v", ro, err)
 	}
 	if _, err := parse("--transcribe-cmd", "/x/t.sh", "es", "--read-only"); err == nil || !strings.Contains(err.Error(), `"es"`) {
-		t.Fatalf("debería rechazar el argumento suelto: %v", err)
+		t.Fatalf("should reject the stray argument: %v", err)
 	}
 }
 
@@ -468,7 +468,7 @@ func TestHolderIsClearedOnRelease(t *testing.T) {
 	if err := writeHolder(f, holder{PID: 4242, Session: "una sesión con nombre largo"}); err != nil {
 		t.Fatal(err)
 	}
-	// Uno más corto no deja restos del anterior.
+	// A shorter one leaves nothing behind from the previous one.
 	if err := writeHolder(f, holder{PID: 7, Session: "x"}); err != nil {
 		t.Fatal(err)
 	}
@@ -479,6 +479,6 @@ func TestHolderIsClearedOnRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(path); len(b) != 0 {
-		t.Fatalf("al soltar el lock no debería quedar a quién pedirle la conexión: %q", b)
+		t.Fatalf("after releasing the lock nobody should be left to ask for the connection: %q", b)
 	}
 }

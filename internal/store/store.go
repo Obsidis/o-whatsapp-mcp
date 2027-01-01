@@ -1,5 +1,5 @@
-// Package store es la capa de datos de mensajes, chats y contactos.
-// Todas las consultas usan parámetros; nunca se concatena entrada externa.
+// Package store is the data layer for messages, chats and contacts.
+// Every query uses parameters; external input is never concatenated.
 package store
 
 import (
@@ -15,13 +15,13 @@ import (
 )
 
 const (
-	// DefaultLimit se usa cuando el llamador no pasa limit.
+	// DefaultLimit is used when the caller passes no limit.
 	DefaultLimit = 50
-	// MaxLimit es el tope duro de filas por consulta.
+	// MaxLimit is the hard cap on rows per query.
 	MaxLimit = 200
 )
 
-// ClampLimit normaliza un limit pedido por el llamador.
+// ClampLimit normalizes a limit requested by the caller.
 func ClampLimit(n int) int {
 	if n <= 0 {
 		return DefaultLimit
@@ -35,10 +35,10 @@ func ClampLimit(n int) int {
 type Chat struct {
 	JID  string
 	Name string
-	// NameSource dice de dónde sale Name: "group_subject" (lo eligió un
-	// miembro del grupo), "address_book" (lo guardó el usuario en su
-	// agenda) o "self_chosen" (lo eligió la otra persona). Solo
-	// "address_book" es un nombre en el que el usuario confía.
+	// NameSource says where Name comes from: "group_subject" (chosen by a
+	// group member), "address_book" (saved by the user in their address
+	// book) or "self_chosen" (chosen by the other person). Only
+	// "address_book" is a name the user trusts.
 	NameSource string
 	IsGroup    bool
 	LastMsgAt  time.Time
@@ -54,26 +54,26 @@ type Contact struct {
 type Message struct {
 	ID         string
 	ChatJID    string
-	ChatName   string // solo lectura
+	ChatName   string // read-only
 	SenderJID  string
-	SenderName string // solo lectura: nombre en la agenda del usuario
-	SenderPush string // solo lectura: nombre elegido por el remitente
+	SenderName string // read-only: name in the user's address book
+	SenderPush string // read-only: name chosen by the sender
 	FromMe     bool
 	TS         time.Time
 	Text       string
 	Kind       string
-	// Media, si no es nil, deja anotado cómo bajar el adjunto para
-	// convertirlo a texto en esta máquina. Solo escritura.
+	// Media, if not nil, records how to download the attachment so it
+	// can be converted to text on this machine. Write-only.
 	Media *MediaRef
-	// Protected marca un mensaje de ver una vez o temporal: Text es solo
-	// la constancia y nada posterior puede reemplazarla. Solo escritura.
+	// Protected marks a view-once or disappearing message: Text is only
+	// the placeholder and nothing that comes later can replace it. Write-only.
 	Protected bool
 }
 
-// MediaRef son los datos que hacen falta para bajar y descifrar un
-// adjunto de WhatsApp. Se borran de la base apenas se usan.
+// MediaRef is the data needed to download and decrypt a WhatsApp
+// attachment. It is deleted from the database as soon as it is used.
 type MediaRef struct {
-	Kind          string // "audio" o "image"
+	Kind          string // "audio" or "image"
 	DirectPath    string
 	MediaKey      []byte
 	FileSHA256    []byte
@@ -83,15 +83,15 @@ type MediaRef struct {
 	Seconds       uint32
 }
 
-// MediaResult es lo que pasó con un adjunto que se pidió convertir.
+// MediaResult is what happened to an attachment that was asked to be converted.
 type MediaResult struct {
 	MessageID string
 	Kind      string
-	Outcome   string // texto fijo, apto para mostrar
+	Outcome   string // fixed text, safe to display
 	Converted bool
 }
 
-// MediaJob es un adjunto pendiente de convertir a texto.
+// MediaJob is an attachment waiting to be converted to text.
 type MediaJob struct {
 	ChatJID  string
 	ID       string
@@ -106,26 +106,26 @@ type Store struct {
 	blocked map[string]bool
 }
 
-// DSN arma el DSN de SQLite para un archivo en disco.
+// DSN builds the SQLite DSN for a file on disk.
 func DSN(path string) string {
 	q := url.Values{}
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "synchronous(NORMAL)")
 	q.Add("_pragma", "busy_timeout(10000)")
-	// Las páginas liberadas se pisan con ceros: lo borrado no queda en el archivo.
+	// Freed pages are overwritten with zeros: deleted data does not stay in the file.
 	q.Add("_pragma", "secure_delete(1)")
 	return "file:" + path + "?" + q.Encode()
 }
 
-// Open abre (y migra) la base de mensajes. Para tests: Open(ctx, ":memory:").
+// Open opens (and migrates) the message database. For tests: Open(ctx, ":memory:").
 func Open(ctx context.Context, dsn string) (*Store, error) {
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	// Una sola conexión: serializa escrituras y hace que :memory: sea
-	// una única base compartida.
+	// A single connection: it serializes writes and makes :memory: one
+	// shared database.
 	db.SetMaxOpenConns(1)
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		db.Close()
@@ -159,7 +159,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-// Meta devuelve un dato suelto de la base ("" si no está).
+// Meta returns a single value stored in the database ("" if missing).
 func (s *Store) Meta(ctx context.Context, key string) (string, error) {
 	var v string
 	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
@@ -169,15 +169,15 @@ func (s *Store) Meta(ctx context.Context, key string) (string, error) {
 	return v, err
 }
 
-// SetMeta guarda un dato suelto de la base.
+// SetMeta stores a single value in the database.
 func (s *Store) SetMeta(ctx context.Context, key, value string) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
 }
 
-// addColumn agrega una columna a una base creada por una versión anterior.
-// Los nombres son constantes del código, nunca entrada externa.
+// addColumn adds a column to a database created by an earlier version.
+// The names are constants in the code, never external input.
 func addColumn(ctx context.Context, db *sql.DB, table, column, def string) error {
 	var n int
 	if err := db.QueryRowContext(ctx,
@@ -284,9 +284,9 @@ func fromUnix(n int64) time.Time {
 	return time.Unix(n, 0)
 }
 
-// SetBlocklist reemplaza la lista de chats excluidos y borra de la base
-// todo lo ya guardado de esos chats. A partir de acá esos chats no se
-// guardan ni se devuelven.
+// SetBlocklist replaces the list of excluded chats and deletes from the
+// database everything already stored for them. From then on those chats
+// are neither stored nor returned.
 func (s *Store) SetBlocklist(ctx context.Context, jids []string) error {
 	set := map[string]bool{}
 	for _, j := range jids {
@@ -309,7 +309,7 @@ func (s *Store) SetBlocklist(ctx context.Context, jids []string) error {
 	}
 	var purged int64
 	for _, q := range []string{
-		// Explícito, sin depender de que las claves foráneas estén activas.
+		// Explicit, without relying on foreign keys being enabled.
 		`DELETE FROM media WHERE chat_jid IN (SELECT jid FROM blocked)`,
 		`DELETE FROM messages WHERE chat_jid IN (SELECT jid FROM blocked)`,
 		`DELETE FROM chats WHERE jid IN (SELECT jid FROM blocked)`,
@@ -333,8 +333,8 @@ func (s *Store) SetBlocklist(ctx context.Context, jids []string) error {
 	if purged == 0 {
 		return nil
 	}
-	// Que lo borrado no quede recuperable en el archivo: compactar el
-	// índice de búsqueda, reescribir la base y vaciar el WAL.
+	// So that deleted data cannot be recovered from the file: compact the
+	// search index, rewrite the database and empty the WAL.
 	for _, q := range []string{
 		`INSERT INTO messages_fts(messages_fts) VALUES ('optimize')`,
 		`VACUUM`,
@@ -347,7 +347,7 @@ func (s *Store) SetBlocklist(ctx context.Context, jids []string) error {
 	return nil
 }
 
-// Blocked informa si un chat está excluido.
+// Blocked reports whether a chat is excluded.
 func (s *Store) Blocked(jid string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -365,8 +365,8 @@ ON CONFLICT(jid) DO UPDATE SET
 	return err
 }
 
-// UpsertChat crea o actualiza un chat. Un nombre vacío no pisa el existente
-// y last_msg_at solo avanza.
+// UpsertChat creates or updates a chat. An empty name does not overwrite
+// the existing one and last_msg_at only moves forward.
 func (s *Store) UpsertChat(ctx context.Context, c Chat) error {
 	if s.Blocked(c.JID) {
 		return nil
@@ -374,7 +374,7 @@ func (s *Store) UpsertChat(ctx context.Context, c Chat) error {
 	return upsertChat(ctx, s.db, c)
 }
 
-// UpsertContact crea o actualiza un contacto. Los campos vacíos no pisan.
+// UpsertContact creates or updates a contact. Empty fields do not overwrite.
 func (s *Store) UpsertContact(ctx context.Context, c Contact) error {
 	if s.Blocked(c.JID) {
 		return nil
@@ -389,9 +389,9 @@ ON CONFLICT(jid) DO UPDATE SET
 	return err
 }
 
-// SyncAddressBookContact guarda un contacto leído de la agenda completa.
-// A diferencia de UpsertContact, el nombre de agenda se reemplaza siempre
-// (también por vacío): la agenda es la única fuente de ese dato.
+// SyncAddressBookContact stores a contact read from the full address book.
+// Unlike UpsertContact, the address book name is always replaced (even
+// with an empty one): the address book is the only source of that value.
 func (s *Store) SyncAddressBookContact(ctx context.Context, c Contact) error {
 	if s.Blocked(c.JID) {
 		return nil
@@ -406,14 +406,15 @@ ON CONFLICT(jid) DO UPDATE SET
 	return err
 }
 
-// UpsertMessages guarda mensajes en una transacción. Crea el chat si falta
-// y avanza su last_msg_at. Si el mensaje ya existe, solo se actualiza
-// cuando viene del mismo remitente: el id lo elige quien envía, así que
-// otro participante no puede pisar un mensaje ajeno repitiendo su id.
-// Un mensaje protegido (de ver una vez o temporal) no se reemplaza nunca;
-// si un mensaje ya guardado vuelve a llegar marcado como protegido, su
-// contenido se cambia por la constancia y se borra su adjunto pendiente.
-// Los mensajes de chats excluidos se descartan en silencio.
+// UpsertMessages stores messages in one transaction. It creates the chat
+// if missing and moves its last_msg_at forward. If the message already
+// exists, it is updated only when it comes from the same sender: the
+// sender picks the id, so another participant cannot overwrite someone
+// else's message by reusing its id. A protected message (view-once or
+// disappearing) is never replaced; if a stored message arrives again
+// marked as protected, its content is swapped for the placeholder and its
+// pending attachment is deleted. Messages from excluded chats are dropped
+// silently.
 func (s *Store) UpsertMessages(ctx context.Context, msgs []Message) error {
 	kept := make([]Message, 0, len(msgs))
 	for _, m := range msgs {
@@ -449,8 +450,8 @@ ON CONFLICT(chat_jid, id) DO UPDATE SET text = excluded.text, kind = excluded.ki
 			return err
 		}
 		if m.Protected {
-			// Con la misma condición de autor: el adjunto de un mensaje
-			// protegido no se puede bajar.
+			// With the same author condition: the attachment of a protected
+			// message cannot be downloaded.
 			if _, err := tx.ExecContext(ctx, `
 DELETE FROM media WHERE chat_jid = ? AND id = ?
   AND EXISTS (SELECT 1 FROM messages WHERE chat_jid = ? AND id = ? AND sender_jid = ? AND from_me = ? AND protected = 1)`,
@@ -460,8 +461,8 @@ DELETE FROM media WHERE chat_jid = ? AND id = ?
 			continue
 		}
 		if r := m.Media; r != nil && r.DirectPath != "" && len(r.MediaKey) > 0 {
-			// Solo si el mensaje guardado es de este mismo remitente: nadie
-			// puede colgarle un adjunto a un mensaje ajeno repitiendo su id.
+			// Only if the stored message is from this same sender: nobody can
+			// hang an attachment on someone else's message by reusing its id.
 			if _, err := tx.ExecContext(ctx, `
 INSERT INTO media (chat_jid, id, kind, direct_path, media_key, file_sha256, file_enc_sha256, file_length, mimetype, seconds)
 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
@@ -477,8 +478,8 @@ ON CONFLICT(chat_jid, id) DO NOTHING`,
 	return tx.Commit()
 }
 
-// UpdateMessageText aplica una edición. Solo el autor del mensaje
-// (senderJID) puede editarlo, y nunca un mensaje protegido.
+// UpdateMessageText applies an edit. Only the author of the message
+// (senderJID) can edit it, and never a protected message.
 func (s *Store) UpdateMessageText(ctx context.Context, chatJID, id, senderJID, text string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE messages SET text = ? WHERE chat_jid = ? AND id = ? AND sender_jid = ? AND protected = 0`,
@@ -486,14 +487,14 @@ func (s *Store) UpdateMessageText(ctx context.Context, chatJID, id, senderJID, t
 	return err
 }
 
-// DeleteMessage borra un mensaje que su autor (senderJID) eliminó.
+// DeleteMessage deletes a message that its author (senderJID) removed.
 func (s *Store) DeleteMessage(ctx context.Context, chatJID, id, senderJID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	// El adjunto pendiente se va con el mensaje, con la misma condición de autor.
+	// The pending attachment goes with the message, under the same author condition.
 	if _, err := tx.ExecContext(ctx, `
 DELETE FROM media WHERE chat_jid = ? AND id = ?
   AND EXISTS (SELECT 1 FROM messages WHERE chat_jid = ? AND id = ? AND sender_jid = ?)`,
@@ -508,10 +509,10 @@ DELETE FROM media WHERE chat_jid = ? AND id = ?
 	return tx.Commit()
 }
 
-// chatNameExpr es el nombre visible de un chat: el propio o el del contacto.
+// chatNameExpr is the display name of a chat: its own or the contact's.
 const chatNameExpr = `COALESCE(NULLIF(c.name, ''), NULLIF(ct.full_name, ''), NULLIF(ct.push_name, ''), '')`
 
-// chatNameSourceExpr acompaña a chatNameExpr: de dónde sale el nombre.
+// chatNameSourceExpr goes with chatNameExpr: where the name comes from.
 const chatNameSourceExpr = `CASE
   WHEN c.name <> '' THEN 'group_subject'
   WHEN COALESCE(ct.full_name, '') <> '' THEN 'address_book'
@@ -563,15 +564,15 @@ func (s *Store) listChats(ctx context.Context, query string, since time.Time, li
 	return scanChats(rows)
 }
 
-// ListChats lista chats por actividad reciente. query filtra por nombre o
-// JID; since (si no es cero) deja solo los chats con actividad desde ahí.
+// ListChats lists chats by recent activity. query filters by name or
+// JID; since (if not zero) keeps only chats with activity from then on.
 func (s *Store) ListChats(ctx context.Context, query string, since time.Time, limit int) ([]Chat, error) {
 	return s.listChats(ctx, query, since, ClampLimit(limit))
 }
 
-// MatchChats devuelve todos los chats cuyo nombre o JID contiene ref, sin
-// recortar por actividad. truncated=true significa que hay más de
-// MaxLimit coincidencias y la lista no está completa.
+// MatchChats returns every chat whose name or JID contains ref, without
+// trimming by activity. truncated=true means there are more than
+// MaxLimit matches and the list is not complete.
 func (s *Store) MatchChats(ctx context.Context, ref string, since time.Time) (chats []Chat, truncated bool, err error) {
 	if strings.TrimSpace(ref) == "" {
 		return nil, false, nil
@@ -586,7 +587,7 @@ func (s *Store) MatchChats(ctx context.Context, ref string, since time.Time) (ch
 	return chats, false, nil
 }
 
-// GetChat busca un chat por JID exacto.
+// GetChat looks up a chat by exact JID.
 func (s *Store) GetChat(ctx context.Context, jid string) (Chat, bool, error) {
 	rows, err := s.db.QueryContext(ctx, chatSelect+` AND c.jid = ?`, jid)
 	if err != nil {
@@ -599,33 +600,33 @@ func (s *Store) GetChat(ctx context.Context, jid string) (Chat, bool, error) {
 	return cs[0], true, nil
 }
 
-// Pending es un chat donde lo último lo escribió otra persona y el
-// usuario todavía no contestó.
+// Pending is a chat where the last message came from someone else and
+// the user has not replied yet.
 type Pending struct {
 	Chat Chat
-	// Unanswered cuenta los mensajes recibidos después del último mensaje
-	// del usuario en ese chat.
+	// Unanswered counts the messages received after the user's last
+	// message in that chat.
 	Unanswered int
-	// WaitingSince es la hora del primero de esos mensajes.
+	// WaitingSince is the time of the first of those messages.
 	WaitingSince time.Time
-	// LastAt es la hora del más reciente.
+	// LastAt is the time of the most recent one.
 	LastAt time.Time
-	// RepliedBefore indica si el usuario escribió alguna vez en ese chat.
-	// En false suele ser un desconocido.
+	// RepliedBefore tells whether the user ever wrote in that chat.
+	// When false it is usually a stranger.
 	RepliedBefore bool
 }
 
-// PendingReplies lista los chats que esperan respuesta: aquellos donde
-// hay mensajes de otros posteriores al último mensaje del usuario. Solo
-// entran los que recibieron algo desde since. Los mensajes anteriores a
-// notBefore no existen para la cuenta: ni suman ni fijan desde cuándo se
-// espera. Más recientes primero.
+// PendingReplies lists the chats waiting for a reply: those where
+// others sent messages after the user's last message. Only chats that
+// received something since `since` are included. Messages older than
+// notBefore do not exist for the count: they neither add to it nor set
+// how long the chat has been waiting. Most recent first.
 func (s *Store) PendingReplies(ctx context.Context, since, notBefore time.Time, includeGroups bool, limit int) ([]Pending, error) {
 	return s.pendingReplies(ctx, "", since, notBefore, includeGroups, limit)
 }
 
-// PendingReply es PendingReplies para un solo chat, sea directo o grupo.
-// Devuelve nil si ese chat no espera respuesta.
+// PendingReply is PendingReplies for a single chat, direct or group.
+// It returns nil if that chat is not waiting for a reply.
 func (s *Store) PendingReply(ctx context.Context, chatJID string, since, notBefore time.Time) (*Pending, error) {
 	ps, err := s.pendingReplies(ctx, chatJID, since, notBefore, true, 1)
 	if err != nil || len(ps) == 0 {
@@ -635,7 +636,7 @@ func (s *Store) PendingReply(ctx context.Context, chatJID string, since, notBefo
 }
 
 func (s *Store) pendingReplies(ctx context.Context, chatJID string, since, notBefore time.Time, includeGroups bool, limit int) ([]Pending, error) {
-	// Cero deja pasar todo: ts nunca es negativo.
+	// Zero lets everything through: ts is never negative.
 	args := []any{unix(notBefore)}
 	q := `WITH last_mine AS (
   SELECT chat_jid, MAX(ts) AS ts FROM messages WHERE from_me = 1 GROUP BY chat_jid
@@ -685,7 +686,7 @@ WHERE c.jid NOT IN (SELECT jid FROM blocked)
 	return out, rows.Err()
 }
 
-// Estados de un adjunto en la tabla media.
+// States of an attachment in the media table.
 const (
 	MediaPending = "pending"
 	MediaDone    = "done"
@@ -693,9 +694,9 @@ const (
 	MediaSkipped = "skipped"
 )
 
-// NextMedia devuelve el próximo adjunto pendiente de los tipos pedidos,
-// o nil si no hay. Primero los que tienen menos intentos y, entre esos,
-// los más recientes. Ignora mensajes anteriores a notBefore.
+// NextMedia returns the next pending attachment of the requested kinds,
+// or nil if there is none. Fewest attempts first and, among those, the
+// most recent. It ignores messages older than notBefore.
 func (s *Store) NextMedia(ctx context.Context, kinds []string, notBefore time.Time) (*MediaJob, error) {
 	if len(kinds) == 0 {
 		return nil, nil
@@ -728,8 +729,8 @@ WHERE md.status = 'pending' AND md.chat_jid NOT IN (SELECT jid FROM blocked) AND
 	return &j, nil
 }
 
-// PendingMedia devuelve los adjuntos pendientes de un chat, del más
-// reciente al más viejo. Con id no vacío, solo el de ese mensaje.
+// PendingMedia returns the pending attachments of a chat, newest to
+// oldest. With a non-empty id, only the one for that message.
 func (s *Store) PendingMedia(ctx context.Context, chatJID, id string, kinds []string, notBefore time.Time, limit int) ([]MediaJob, error) {
 	if len(kinds) == 0 || s.Blocked(chatJID) {
 		return nil, nil
@@ -771,7 +772,7 @@ WHERE md.status = 'pending' AND md.chat_jid = ? AND md.kind IN (?` + strings.Rep
 	return out, rows.Err()
 }
 
-// GetMessage devuelve un mensaje por chat e id.
+// GetMessage returns a message by chat and id.
 func (s *Store) GetMessage(ctx context.Context, chatJID, id string) (Message, bool, error) {
 	rows, err := s.db.QueryContext(ctx,
 		messageSelect+` WHERE m.chat_jid = ? AND m.id = ? AND m.chat_jid NOT IN (SELECT jid FROM blocked)`, chatJID, id)
@@ -785,12 +786,12 @@ func (s *Store) GetMessage(ctx context.Context, chatJID, id string) (Message, bo
 	return ms[0], true, nil
 }
 
-// clearMediaKeys borra los datos de descarga: una vez usado o descartado
-// el adjunto, no queda en la base nada que permita volver a bajarlo.
+// clearMediaKeys deletes the download data: once the attachment is used
+// or discarded, nothing in the database allows downloading it again.
 const clearMediaKeys = `direct_path = '', media_key = NULL, file_sha256 = NULL, file_enc_sha256 = NULL`
 
-// FinishMedia agrega al mensaje el texto obtenido del adjunto (en una
-// línea aparte, con su marca) y da el adjunto por terminado.
+// FinishMedia appends to the message the text obtained from the attachment
+// (on its own line, with its marker) and marks the attachment as done.
 func (s *Store) FinishMedia(ctx context.Context, chatJID, id, marker, result string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -804,7 +805,7 @@ func (s *Store) FinishMedia(ctx context.Context, chatJID, id, marker, result str
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return nil // ya no estaba pendiente (por ejemplo, el mensaje se borró)
+		return nil // it was no longer pending (for example, the message was deleted)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE messages SET text = text || char(10) || ? || ' ' || ? WHERE chat_jid = ? AND id = ?`,
@@ -814,9 +815,9 @@ func (s *Store) FinishMedia(ctx context.Context, chatJID, id, marker, result str
 	return tx.Commit()
 }
 
-// FailMedia anota un intento fallido. Al llegar a maxAttempts el adjunto
-// queda como fallido y se borran sus datos de descarga. final=true si
-// eso pasó.
+// FailMedia records a failed attempt. On reaching maxAttempts the
+// attachment is marked as failed and its download data is deleted.
+// final=true if that happened.
 func (s *Store) FailMedia(ctx context.Context, chatJID, id, reason string, maxAttempts int) (final bool, err error) {
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE media SET attempts = attempts + 1, error = ? WHERE chat_jid = ? AND id = ? AND status = 'pending'`,
@@ -833,8 +834,8 @@ func (s *Store) FailMedia(ctx context.Context, chatJID, id, reason string, maxAt
 	return n > 0, nil
 }
 
-// SkipMedia descarta un adjunto que no se va a convertir (demasiado
-// grande, ya no está en los servidores) y borra sus datos de descarga.
+// SkipMedia discards an attachment that will not be converted (too
+// large, no longer on the servers) and deletes its download data.
 func (s *Store) SkipMedia(ctx context.Context, chatJID, id, reason string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE media SET status = 'skipped', error = ?, `+clearMediaKeys+` WHERE chat_jid = ? AND id = ? AND status = 'pending'`,
@@ -842,11 +843,11 @@ func (s *Store) SkipMedia(ctx context.Context, chatJID, id, reason string) error
 	return err
 }
 
-// DropMediaKeys descarta los adjuntos pendientes de los tipos que esta
-// instancia no convierte y borra sus datos de descarga, pero solo los de
-// mensajes anteriores a olderThan: otra sesión, con otra configuración,
-// puede querer convertir los recientes. Así los datos de descarga de un
-// tipo apagado no quedan guardados para siempre.
+// DropMediaKeys discards the pending attachments of the kinds this
+// instance does not convert and deletes their download data, but only for
+// messages older than olderThan: another session, with other settings,
+// may want to convert the recent ones. This way the download data of a
+// turned-off kind is not kept forever.
 func (s *Store) DropMediaKeys(ctx context.Context, keepKinds []string, olderThan time.Time) error {
 	q := `UPDATE media SET status = 'skipped', error = 'conversion is off', ` + clearMediaKeys + ` WHERE status = 'pending'
   AND COALESCE((SELECT m.ts FROM messages m WHERE m.chat_jid = media.chat_jid AND m.id = media.id), 0) < ?`
@@ -861,7 +862,7 @@ func (s *Store) DropMediaKeys(ctx context.Context, keepKinds []string, olderThan
 	return err
 }
 
-// MediaCounts cuenta adjuntos por estado, para diagnóstico.
+// MediaCounts counts attachments by state, for diagnostics.
 func (s *Store) MediaCounts(ctx context.Context) (map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT status, COUNT(*) FROM media GROUP BY status`)
 	if err != nil {
@@ -880,15 +881,15 @@ func (s *Store) MediaCounts(ctx context.Context) (map[string]int, error) {
 	return out, rows.Err()
 }
 
-// unansweredWhere selecciona los mensajes recibidos en un chat después
-// del último mensaje del usuario. Lleva dos parámetros: el chat, dos veces.
+// unansweredWhere selects the messages received in a chat after the
+// user's last message. It takes two parameters: the chat, twice.
 const unansweredWhere = `chat_jid = ? AND from_me = 0
   AND ts > COALESCE((SELECT MAX(ts) FROM messages WHERE chat_jid = ? AND from_me = 1), 0)`
 
-// DismissPending saca un chat de la lista de pendientes sin contestarlo.
-// Vale hasta que llegue un mensaje nuevo: ahí vuelve a aparecer. Es un
-// dato local, no cambia nada en WhatsApp. Devuelve cuántos mensajes sin
-// contestar quedaron descartados (0: no había nada pendiente).
+// DismissPending removes a chat from the pending list without replying.
+// It holds until a new message arrives: then the chat shows up again. It
+// is local data and changes nothing in WhatsApp. It returns how many
+// unanswered messages were dismissed (0: nothing was pending).
 func (s *Store) DismissPending(ctx context.Context, chatJID string) (int, error) {
 	if s.Blocked(chatJID) {
 		return 0, nil
@@ -907,15 +908,15 @@ ON CONFLICT(chat_jid) DO UPDATE SET until_ts = MAX(dismissed.until_ts, excluded.
 	return n, err
 }
 
-// UnansweredRef identifica un mensaje recibido y todavía sin contestar.
+// UnansweredRef identifies a received message that is still unanswered.
 type UnansweredRef struct {
 	ID        string
 	SenderJID string
 	TS        time.Time
 }
 
-// UnansweredMessages devuelve los mensajes recibidos en un chat después
-// del último mensaje del usuario, del más nuevo al más viejo.
+// UnansweredMessages returns the messages received in a chat after the
+// user's last message, newest to oldest.
 func (s *Store) UnansweredMessages(ctx context.Context, chatJID string, limit int) ([]UnansweredRef, error) {
 	if s.Blocked(chatJID) {
 		return nil, nil
@@ -968,8 +969,8 @@ func reverse(ms []Message) {
 	}
 }
 
-// GetMessages devuelve los últimos `limit` mensajes del chat dentro del
-// rango [since, until], en orden cronológico. Los tiempos cero no filtran.
+// GetMessages returns the last `limit` messages of the chat within the
+// range [since, until], in chronological order. Zero times do not filter.
 func (s *Store) GetMessages(ctx context.Context, chatJID string, since, until time.Time, limit int) ([]Message, error) {
 	q := messageSelect + ` WHERE m.chat_jid = ? AND m.chat_jid NOT IN (SELECT jid FROM blocked)`
 	args := []any{chatJID}
@@ -995,9 +996,9 @@ func (s *Store) GetMessages(ctx context.Context, chatJID string, since, until ti
 	return out, nil
 }
 
-// ftsQuery convierte texto libre en una consulta FTS5 segura: cada palabra
-// va entre comillas (sin operadores) y con prefijo. Devuelve "" si no hay
-// nada buscable.
+// ftsQuery turns free text into a safe FTS5 query: each word is quoted
+// (no operators) and matched as a prefix. It returns "" if there is
+// nothing to search for.
 func ftsQuery(q string) string {
 	var parts []string
 	for _, w := range strings.Fields(q) {
@@ -1007,8 +1008,8 @@ func ftsQuery(q string) string {
 	return strings.Join(parts, " ")
 }
 
-// SearchMessages busca por texto completo, más recientes primero.
-// chatJID vacío busca en todos los chats.
+// SearchMessages runs a full-text search, most recent first.
+// An empty chatJID searches all chats.
 func (s *Store) SearchMessages(ctx context.Context, query, chatJID string, since time.Time, limit int) ([]Message, error) {
 	fq := ftsQuery(query)
 	if fq == "" {
@@ -1034,7 +1035,7 @@ func (s *Store) SearchMessages(ctx context.Context, query, chatJID string, since
 	return scanMessages(rows)
 }
 
-// SearchContacts busca contactos por nombre, teléfono o JID.
+// SearchContacts searches contacts by name, phone or JID.
 func (s *Store) SearchContacts(ctx context.Context, query string, limit int) ([]Contact, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -1063,7 +1064,7 @@ LIMIT ?`, p, p, p, p, ClampLimit(limit))
 	return out, rows.Err()
 }
 
-// GetContact busca un contacto por JID exacto.
+// GetContact looks up a contact by exact JID.
 func (s *Store) GetContact(ctx context.Context, jid string) (Contact, bool, error) {
 	var c Contact
 	err := s.db.QueryRowContext(ctx,
@@ -1076,10 +1077,10 @@ WHERE jid = ? AND jid NOT IN (SELECT jid FROM blocked)`, jid).
 	return c, err == nil, err
 }
 
-// SetChatAddr recuerda con qué identificador WhatsApp direcciona un chat
-// directo cuando no es el mismo con el que se guarda (el LID en vez del
-// teléfono). Hace falta para que los avisos de lectura lleguen. Con addr
-// vacío o igual al chat, se olvida.
+// SetChatAddr remembers which identifier WhatsApp uses to address a
+// direct chat when it is not the one the chat is stored under (the LID
+// instead of the phone). It is needed for read receipts to arrive. With
+// an empty addr or one equal to the chat, it is forgotten.
 func (s *Store) SetChatAddr(ctx context.Context, chatJID, addrJID string) error {
 	if s.Blocked(chatJID) || s.Blocked(addrJID) {
 		return nil
@@ -1095,7 +1096,7 @@ func (s *Store) SetChatAddr(ctx context.Context, chatJID, addrJID string) error 
 	return err
 }
 
-// ChatAddr devuelve el identificador guardado con SetChatAddr, o "".
+// ChatAddr returns the identifier stored with SetChatAddr, or "".
 func (s *Store) ChatAddr(ctx context.Context, chatJID string) (string, error) {
 	var addr string
 	err := s.db.QueryRowContext(ctx, `SELECT addr_jid FROM chat_addr WHERE chat_jid = ?`, chatJID).Scan(&addr)

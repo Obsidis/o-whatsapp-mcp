@@ -30,21 +30,21 @@ func TestMediaLifecycle(t *testing.T) {
 		{ID: "t1", ChatJID: juan, SenderJID: juan, TS: t0.Add(3 * time.Minute), Text: "texto", Kind: "text"},
 	}))
 
-	// Sin tipos habilitados no hay trabajo.
+	// With no kinds enabled there is no work.
 	if j, err := s.NextMedia(ctx, nil, time.Time{}); err != nil || j != nil {
 		t.Fatalf("%+v %v", j, err)
 	}
-	// Solo audio: el más reciente primero.
+	// Audio only: the most recent first.
 	j, err := s.NextMedia(ctx, []string{"audio"}, time.Time{})
 	must(err)
 	if j == nil || j.ID != "v2" || j.Kind != "audio" || j.DirectPath != "/v/t62/abc" || len(j.MediaKey) != 32 || j.FileLength != 1234 || j.Seconds != 7 {
 		t.Fatalf("%+v", j)
 	}
-	// Con imágenes habilitadas, la imagen (más nueva) va primero.
+	// With images enabled, the image (newer) goes first.
 	if j, _ := s.NextMedia(ctx, []string{"audio", "image"}, time.Time{}); j == nil || j.ID != "i1" {
 		t.Fatalf("%+v", j)
 	}
-	// notBefore deja afuera lo viejo.
+	// notBefore leaves out old messages.
 	if j, _ := s.NextMedia(ctx, []string{"audio"}, t0.Add(30*time.Second)); j == nil || j.ID != "v2" {
 		t.Fatalf("%+v", j)
 	}
@@ -52,46 +52,46 @@ func TestMediaLifecycle(t *testing.T) {
 		t.Fatalf("%+v", j)
 	}
 
-	// Terminar: el texto se agrega al mensaje y queda buscable.
+	// Finish: the text is appended to the message and becomes searchable.
 	must(s.FinishMedia(ctx, juan, "v2", "[transcribed locally]", "llego en diez minutos"))
 	ms, _ := s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 0)
 	if ms[1].Text != "[voice note]\n[transcribed locally] llego en diez minutos" {
-		t.Fatalf("texto: %q", ms[1].Text)
+		t.Fatalf("text: %q", ms[1].Text)
 	}
 	if hits, _ := s.SearchMessages(ctx, "llego", "", time.Time{}, 0); len(hits) != 1 || hits[0].ID != "v2" {
-		t.Fatalf("la transcripción debería ser buscable: %+v", hits)
+		t.Fatalf("the transcription should be searchable: %+v", hits)
 	}
-	// Repetirlo no duplica el texto.
+	// Repeating it does not duplicate the text.
 	must(s.FinishMedia(ctx, juan, "v2", "[transcribed locally]", "otra vez"))
 	if ms, _ = s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 0); strings.Contains(ms[1].Text, "otra vez") {
-		t.Fatalf("se agregó dos veces: %q", ms[1].Text)
+		t.Fatalf("it was appended twice: %q", ms[1].Text)
 	}
-	// Una resincronización del historial no pisa la transcripción.
+	// A history resync does not overwrite the transcription.
 	must(s.UpsertMessages(ctx, []Message{{ID: "v2", ChatJID: juan, SenderJID: juan, TS: t0.Add(time.Minute), Text: "[voice note]", Kind: "audio", Media: audioRef()}}))
 	if ms, _ = s.GetMessages(ctx, juan, time.Time{}, time.Time{}, 0); !strings.Contains(ms[1].Text, "llego en diez minutos") {
-		t.Fatalf("la resincronización pisó la transcripción: %q", ms[1].Text)
+		t.Fatalf("the resync overwrote the transcription: %q", ms[1].Text)
 	}
 
-	// Los datos de descarga se borran al terminar.
+	// The download data is deleted on finish.
 	var path string
 	var key []byte
 	must(s.db.QueryRow(`SELECT direct_path, media_key FROM media WHERE id = 'v2'`).Scan(&path, &key))
 	if path != "" || key != nil {
-		t.Fatalf("quedaron datos de descarga: %q %v", path, key)
+		t.Fatalf("download data was left: %q %v", path, key)
 	}
 
-	// Fallos: reintenta hasta el máximo y recién ahí lo da por perdido.
+	// Failures: it retries up to the maximum and only then gives up.
 	if final, err := s.FailMedia(ctx, juan, "v1", "download failed", 2); err != nil || final {
-		t.Fatalf("primer fallo: %v %v", final, err)
+		t.Fatalf("first failure: %v %v", final, err)
 	}
 	if j, _ := s.NextMedia(ctx, []string{"audio"}, time.Time{}); j == nil || j.ID != "v1" || j.Attempts != 1 {
-		t.Fatalf("debería reintentarse: %+v", j)
+		t.Fatalf("it should be retried: %+v", j)
 	}
 	if final, err := s.FailMedia(ctx, juan, "v1", "download failed", 2); err != nil || !final {
-		t.Fatalf("segundo fallo: %v %v", final, err)
+		t.Fatalf("second failure: %v %v", final, err)
 	}
 	if j, _ := s.NextMedia(ctx, []string{"audio"}, time.Time{}); j != nil {
-		t.Fatalf("un adjunto fallido no vuelve a la cola: %+v", j)
+		t.Fatalf("a failed attachment does not go back to the queue: %+v", j)
 	}
 
 	must(s.SkipMedia(ctx, juan, "i1", "too large"))
@@ -103,7 +103,7 @@ func TestMediaLifecycle(t *testing.T) {
 	var withKeys int
 	must(s.db.QueryRow(`SELECT COUNT(*) FROM media WHERE media_key IS NOT NULL OR direct_path <> ''`).Scan(&withKeys))
 	if withKeys != 0 {
-		t.Fatalf("quedaron %d adjuntos con datos de descarga", withKeys)
+		t.Fatalf("%d attachments left with download data", withKeys)
 	}
 }
 
@@ -111,12 +111,12 @@ func TestMediaCannotBeAttachedToSomeoneElsesMessage(t *testing.T) {
 	s := newStore(t)
 	seed(t, s)
 	ctx := context.Background()
-	// ana repite el id de un mensaje de juan e intenta colgarle un audio.
+	// ana reuses the id of one of juan's messages and tries to hang an audio on it.
 	if err := s.UpsertMessages(ctx, []Message{{ID: "m1", ChatJID: juan, SenderJID: ana, TS: t0, Text: "[voice note]", Kind: "audio", Media: audioRef()}}); err != nil {
 		t.Fatal(err)
 	}
 	if j, _ := s.NextMedia(ctx, []string{"audio"}, time.Time{}); j != nil {
-		t.Fatalf("se encoló un adjunto sobre un mensaje ajeno: %+v", j)
+		t.Fatalf("an attachment was queued on someone else's message: %+v", j)
 	}
 }
 
@@ -132,19 +132,19 @@ func TestMediaFollowsTheMessage(t *testing.T) {
 	add("v1", juan)
 	add("v2", ana)
 
-	// El remitente borra el mensaje: el adjunto pendiente se va con él.
+	// The sender deletes the message: the pending attachment goes with it.
 	if err := s.DeleteMessage(ctx, juan, "v1", juan); err != nil {
 		t.Fatal(err)
 	}
-	// El chat pasa a excluido: lo mismo.
+	// The chat becomes excluded: same thing.
 	if err := s.SetBlocklist(ctx, []string{ana}); err != nil {
 		t.Fatal(err)
 	}
 	var n int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM media`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("quedaron %d adjuntos huérfanos (%v)", n, err)
+		t.Fatalf("%d orphan attachments left (%v)", n, err)
 	}
-	// Y un chat excluido no encola nada nuevo.
+	// And an excluded chat queues nothing new.
 	add("v3", ana)
 	if j, _ := s.NextMedia(ctx, []string{"audio"}, time.Time{}); j != nil {
 		t.Fatalf("%+v", j)
@@ -178,7 +178,7 @@ func TestMediaKeysDoNotSurviveOnDisk(t *testing.T) {
 			t.Fatal(err)
 		}
 		if strings.Contains(string(raw), secret) {
-			t.Errorf("%s todavía contiene la clave del adjunto", e.Name())
+			t.Errorf("%s still contains the attachment key", e.Name())
 		}
 	}
 }

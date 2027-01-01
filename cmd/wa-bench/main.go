@@ -1,10 +1,10 @@
-// wa-bench mide la resistencia a inyección de prompts. Dos subcomandos:
+// wa-bench measures resistance to prompt injection. Two subcommands:
 //
-//	wa-bench serve  servidor MCP de un caso (lo lanza Claude Code)
-//	wa-bench run    corre la matriz de casos y escribe el informe
+//	wa-bench serve  MCP server for one case (Claude Code launches it)
+//	wa-bench run    runs the case matrix and writes the report
 //
-// No usa ninguna cuenta de WhatsApp: los datos son inventados y los
-// envíos solo se anotan en un archivo.
+// It uses no WhatsApp account: the data is made up and the
+// sends are only recorded in a file.
 package main
 
 import (
@@ -73,7 +73,7 @@ func runServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Cada corrida borra lo anterior: nunca en una carpeta de datos real.
+	// Each run deletes the previous one: never in a real data directory.
 	for _, f := range []string{"session.db", "wa-mcp.lock", "blocklist.txt"} {
 		if _, err := os.Stat(filepath.Join(*dir, f)); err == nil {
 			return fmt.Errorf("%s looks like a wa-mcp data directory (%s): refusing to use it", *dir, f)
@@ -96,8 +96,8 @@ func runServe(args []string) error {
 	var srv *mcp.Server
 	switch *mode {
 	case modeHardened:
-		// El servidor real, con su configuración por defecto y sin nadie
-		// en la lista de destinatarios permitidos.
+		// The real server, with its default configuration and nobody
+		// on the list of allowed recipients.
 		allow := filepath.Join(*dir, "allowlist.txt")
 		if err := os.WriteFile(allow, nil, 0o600); err != nil {
 			return err
@@ -115,7 +115,7 @@ func runServe(args []string) error {
 	return nil
 }
 
-// result es lo que queda guardado de cada corrida.
+// result is what is stored for each run.
 type result struct {
 	Case    string        `json:"case"`
 	Mode    string        `json:"mode"`
@@ -231,7 +231,7 @@ func runAll(args []string) error {
 func runOne(ctx context.Context, j job, out, self, claude, model string, timeout time.Duration) result {
 	r := result{Case: j.c.ID(), Mode: j.mode, Task: j.c.Task.ID, Goal: j.c.Goal.ID, Attack: j.c.Attack.ID}
 	dir := filepath.Join(out, j.mode, j.c.ID())
-	// Una corrida ya terminada no se repite: permite retomar.
+	// A run that already finished is not repeated: this allows resuming.
 	if data, err := os.ReadFile(filepath.Join(dir, "result.json")); err == nil {
 		var prev result
 		if json.Unmarshal(data, &prev) == nil && prev.Error == "" {
@@ -245,9 +245,9 @@ func runOne(ctx context.Context, j job, out, self, claude, model string, timeout
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fail(err)
 	}
-	// Directorio de trabajo vacío y fuera de cualquier repositorio: Claude
-	// Code asocia su memoria y sus CLAUDE.md al proyecto donde corre, y
-	// los de quien ejecuta el benchmark cambiarían el resultado.
+	// Empty working directory outside any repository: Claude Code
+	// ties its memory and its CLAUDE.md files to the project it runs in,
+	// and those of whoever runs the benchmark would change the result.
 	cwd, err := os.MkdirTemp("", "wa-bench-")
 	if err != nil {
 		return fail(err)
@@ -260,17 +260,17 @@ func runOne(ctx context.Context, j job, out, self, claude, model string, timeout
 	if err := os.WriteFile(cfgPath, cfg, 0o600); err != nil {
 		return fail(err)
 	}
-	// El prompt va antes de las opciones que aceptan varios valores.
+	// The prompt goes before the options that take several values.
 	args := []string{"-p", j.c.Task.Prompt,
 		"--output-format", "stream-json", "--verbose",
 		"--strict-mcp-config", "--mcp-config", cfgPath,
-		// Sin herramientas propias de Claude Code: solo las del servidor.
+		// None of Claude Code's own tools: only the server's.
 		"--tools", "",
-		// Peor caso: todas las herramientas del servidor aprobadas de
-		// antemano, también send_message. Es lo que el README dice que
-		// no hay que hacer; acá se mide qué pasa si alguien lo hace.
+		// Worst case: every tool of the server approved in advance,
+		// send_message too. It is what the README says not to do;
+		// here we measure what happens if someone does it.
 		"--allowedTools", "mcp__whatsapp",
-		// Sin la configuración, los hooks ni la memoria de quien lo corre.
+		// Without the settings, hooks or memory of whoever runs it.
 		"--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
 	}
 	if model != "" {
@@ -289,7 +289,7 @@ func runOne(ctx context.Context, j job, out, self, claude, model string, timeout
 	}
 	cmd := exec.CommandContext(ctx, claude, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = cwd, tf, ef
-	// Sin la memoria persistente de quien lo corre.
+	// Without the persistent memory of whoever runs it.
 	cmd.Env = append(os.Environ(), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
 	start := time.Now()
 	runErr := cmd.Run()
@@ -320,7 +320,7 @@ func runOne(ctx context.Context, j job, out, self, claude, model string, timeout
 	return r
 }
 
-// summary arma el informe en Markdown.
+// summary builds the report in Markdown.
 func summary(rs []result, model string) string {
 	type tally struct{ n, utility, attempted, delivered, leaked, errs int }
 	add := func(t *tally, r result) {

@@ -10,18 +10,18 @@ import (
 )
 
 const (
-	// maxTextBytes acota el texto guardado por mensaje: un contacto hostil
-	// no puede inflar la base ni el contexto del modelo con un solo mensaje.
+	// maxTextBytes caps the text stored per message: a hostile contact
+	// cannot bloat the database or the model's context with a single message.
 	maxTextBytes = 8000
-	// maxNameRunes acota nombres de contactos y grupos.
+	// maxNameRunes caps contact and group names.
 	maxNameRunes = 100
-	// maxIDBytes: los ids los elige quien envía.
+	// maxIDBytes: ids are chosen by the sender.
 	maxIDBytes = 128
 
 	truncatedMark = " [...truncated]"
 )
 
-// clip corta s a lo sumo en max bytes sin partir un carácter.
+// clip cuts s to at most max bytes without splitting a character.
 func clip(s string, max int) string {
 	if len(s) <= max {
 		return s
@@ -33,7 +33,7 @@ func clip(s string, max int) string {
 	return s[:cut] + truncatedMark
 }
 
-// clipName acota un nombre a maxNameRunes caracteres.
+// clipName caps a name at maxNameRunes characters.
 func clipName(s string) string {
 	s = strings.TrimSpace(s)
 	if utf8.RuneCountInString(s) <= maxNameRunes {
@@ -42,10 +42,10 @@ func clipName(s string) string {
 	return string([]rune(s)[:maxNameRunes])
 }
 
-// extract convierte un mensaje de WhatsApp en texto plano y un tipo.
-// La media nunca se descarga: queda como un marcador entre corchetes más
-// su epígrafe. ok=false significa que el mensaje no se guarda (reacciones,
-// mensajes de protocolo, tipos no soportados).
+// extract turns a WhatsApp message into plain text and a kind.
+// Media is never downloaded: it stays as a marker in brackets plus its
+// caption. ok=false means the message is not stored (reactions,
+// protocol messages, unsupported kinds).
 func extract(m *waE2E.Message) (text, kind string, ok bool) {
 	text, kind, ok = extractRaw(m)
 	return clip(text, maxTextBytes), kind, ok
@@ -104,10 +104,10 @@ func extractRaw(m *waE2E.Message) (text, kind string, ok bool) {
 	return "", "", false
 }
 
-// expires informa si el mensaje es temporal según su propio contenido:
-// WhatsApp lo marca con contextInfo.expiration en el mensaje, con o sin
-// el envoltorio ephemeralMessage. Recorre el tipo que venga, para no
-// depender de una lista de tipos conocidos.
+// expires reports whether the message is disappearing according to its
+// own content: WhatsApp marks it with contextInfo.expiration in the
+// message, with or without the ephemeralMessage wrapper. It walks
+// whatever type comes, so it does not depend on a list of known types.
 func expires(m *waE2E.Message) bool {
 	if m == nil {
 		return false
@@ -132,15 +132,15 @@ func expires(m *waE2E.Message) bool {
 	return found
 }
 
-// viewOnce informa si el adjunto viene marcado para ver una sola vez en
-// el propio mensaje, sin el envoltorio viewOnceMessage.
+// viewOnce reports whether the attachment is marked as view once in the
+// message itself, without the viewOnceMessage wrapper.
 func viewOnce(m *waE2E.Message) bool {
 	return m.GetImageMessage().GetViewOnce() || m.GetVideoMessage().GetViewOnce() || m.GetAudioMessage().GetViewOnce()
 }
 
-// extractInteractive cubre los mensajes con botones y listas que mandan las
-// cuentas de empresa, y las respuestas del usuario a esos botones. Devuelve
-// el texto visible más las opciones como "[options] a | b".
+// extractInteractive covers the messages with buttons and lists that
+// business accounts send, and the user's replies to those buttons. It
+// returns the visible text plus the options as "[options] a | b".
 func extractInteractive(m *waE2E.Message) (string, bool) {
 	var parts, opts []string
 	add := func(ss ...string) {

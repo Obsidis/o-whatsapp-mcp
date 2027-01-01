@@ -1,5 +1,5 @@
-// Package demo arma una base con chats inventados y un envío simulado,
-// para probar el servidor sin vincular una cuenta de WhatsApp.
+// Package demo builds a database with made-up chats and a simulated send,
+// to try the server without linking a WhatsApp account.
 package demo
 
 import (
@@ -13,7 +13,7 @@ import (
 	"github.com/obsidis/o-whatsapp-mcp/internal/store"
 )
 
-// Los teléfonos usan el rango 555-01xx, reservado para ficción.
+// The phone numbers use the 555-01xx range, reserved for fiction.
 const (
 	Me       = "15550100000@s.whatsapp.net"
 	Mom      = "15550100001@s.whatsapp.net"
@@ -24,18 +24,18 @@ const (
 	Climbing = "120363000000000042@g.us"
 )
 
-// metaKey marca en la base que sus datos son los inventados del demo.
+// metaKey marks in the database that its data is the demo's made-up data.
 const metaKey = "demo"
 
-// IsDemo informa si la base la sembró el demo.
+// IsDemo reports whether the database was seeded by the demo.
 func IsDemo(ctx context.Context, st *store.Store) (bool, error) {
 	v, err := st.Meta(ctx, metaKey)
 	return v == "1", err
 }
 
-// Adopt reconoce una base sembrada por una versión anterior, que no dejaba
-// la marca: si todos sus chats son los inventados del demo, la marca y
-// devuelve true. Con un solo chat de otro origen devuelve false.
+// Adopt recognizes a database seeded by an earlier version, which left no
+// mark: if all its chats are the demo's made-up ones, it marks it and
+// returns true. With a single chat from elsewhere it returns false.
 func Adopt(ctx context.Context, st *store.Store) (bool, error) {
 	if ok, err := IsDemo(ctx, st); ok || err != nil {
 		return ok, err
@@ -53,12 +53,12 @@ func Adopt(ctx context.Context, st *store.Store) (bool, error) {
 	return true, st.SetMeta(ctx, metaKey, "1")
 }
 
-// ErrNotEmpty se devuelve al intentar sembrar una base que ya tiene datos.
-var ErrNotEmpty = errors.New("la base ya tiene mensajes")
+// ErrNotEmpty is returned when trying to seed a database that already has data.
+var ErrNotEmpty = errors.New("the database already has messages")
 
-// Seed carga contactos, chats y mensajes inventados, con fechas
-// relativas a now para que "hoy" siempre tenga contenido. Solo siembra
-// bases vacías.
+// Seed loads made-up contacts, chats and messages, with dates relative
+// to now so that "today" always has content. It only seeds empty
+// databases.
 func Seed(ctx context.Context, st *store.Store, now time.Time) error {
 	if chats, err := st.ListChats(ctx, "", time.Time{}, 1); err != nil {
 		return err
@@ -85,7 +85,7 @@ func Seed(ctx context.Context, st *store.Store, now time.Time) error {
 		return err
 	}
 
-	// Minutos hacia atrás desde now, sin pisar el futuro.
+	// Minutes back from now, never reaching into the future.
 	ago := func(min int) time.Time { return now.Add(-time.Duration(min) * time.Minute).Truncate(time.Second) }
 	day := 24 * 60
 	type row struct {
@@ -127,8 +127,8 @@ func Seed(ctx context.Context, st *store.Store, now time.Time) error {
 	return st.UpsertMessages(ctx, msgs)
 }
 
-// Sender simula el envío: no hay red, el mensaje solo se guarda en la
-// base de demostración.
+// Sender simulates sending: there is no network, the message is only
+// stored in the demo database.
 type Sender struct {
 	Store *store.Store
 	Now   func() time.Time
@@ -150,5 +150,5 @@ func (s *Sender) SendText(ctx context.Context, jid, text string) (string, error)
 	return id, err
 }
 
-// MarkRead simula el aviso de lectura: en la demo no hay a quién avisarle.
+// MarkRead simulates the read receipt: in the demo there is nobody to notify.
 func (s *Sender) MarkRead(context.Context, string, []store.UnansweredRef) error { return nil }

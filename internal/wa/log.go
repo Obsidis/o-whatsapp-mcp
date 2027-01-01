@@ -9,8 +9,8 @@ import (
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
-// logger escribe solo advertencias y errores, y nunca en stdout: en
-// `serve` stdout es el canal del protocolo MCP.
+// logger writes only warnings and errors, and never to stdout: in
+// `serve` stdout is the MCP protocol channel.
 type logger struct {
 	mu     *sync.Mutex
 	out    io.Writer

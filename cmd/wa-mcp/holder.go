@@ -12,12 +12,12 @@ import (
 	"syscall"
 )
 
-// holder es quién tiene la conexión: lo escribe en el archivo del lock la
-// instancia que lo toma, para que las demás puedan nombrarla y pedirle
-// que la suelte.
+// holder is who holds the connection: the instance that takes the lock
+// writes it to the lock file, so that the others can name it and ask it
+// to release the connection.
 type holder struct {
 	PID     int
-	Session string // nombre de la carpeta desde la que corre (la tarea)
+	Session string // name of the directory it runs from (the task)
 }
 
 func (h holder) String() string {
@@ -27,8 +27,8 @@ func (h holder) String() string {
 	return fmt.Sprintf("%q (pid %d)", h.Session, h.PID)
 }
 
-// sessionName nombra a esta instancia por la carpeta desde la que la
-// arrancó Claude Code.
+// sessionName names this instance after the directory Claude Code
+// started it from.
 func sessionName() string {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -37,21 +37,21 @@ func sessionName() string {
 	return filepath.Base(wd)
 }
 
-// writeHolder deja los datos de esta instancia en el archivo del lock,
-// que ya tiene tomado.
+// writeHolder writes this instance's details to the lock file, which
+// it already holds.
 func writeHolder(f *os.File, h holder) error {
 	session := strings.ReplaceAll(h.Session, "\n", " ")
 	b := []byte(fmt.Sprintf("pid=%d\nsession=%s\n", h.PID, session))
-	// Primero se escribe y después se recorta: quien lea en el medio
-	// nunca encuentra el archivo vacío.
+	// Write first and truncate afterwards: whoever reads in between
+	// never finds the file empty.
 	if _, err := f.WriteAt(b, 0); err != nil {
 		return err
 	}
 	return f.Truncate(int64(len(b)))
 }
 
-// heldLock es el lock tomado. Al soltarlo borra los datos de quien lo
-// tenía, para que nadie le pida la conexión a un proceso que ya no la tiene.
+// heldLock is the lock once taken. Releasing it clears the holder's details,
+// so that nobody asks a process that no longer holds the connection for it.
 type heldLock struct{ f *os.File }
 
 func (l heldLock) Close() error { return releaseLock(l.f) }
@@ -61,8 +61,8 @@ func releaseLock(f *os.File) error {
 	return f.Close()
 }
 
-// readHolder lee quién tiene la conexión. PID cero: el archivo está vacío,
-// por ejemplo porque la tiene una versión vieja que no lo escribe.
+// readHolder reads who holds the connection. PID zero: the file is empty,
+// for example because the holder is an old version that does not write it.
 func readHolder(path string) (holder, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -86,8 +86,8 @@ func readHolder(path string) (holder, error) {
 	return h, sc.Err()
 }
 
-// isWaMCP confirma que pid es un wa-mcp vivo, para no mandarle una señal
-// a otro proceso que reusó el número.
+// isWaMCP confirms that pid is a live wa-mcp, so that no signal is sent
+// to another process that reused the number.
 func isWaMCP(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -99,13 +99,13 @@ func isWaMCP(pid int) bool {
 var errOldHolder = errors.New("the session holding the WhatsApp connection runs an older wa-mcp that cannot hand it over; " +
 	"ask the user to close that Claude Code session (or restart it) and this one takes over by itself a few seconds later")
 
-// requestPath es donde la instancia que pide el relevo deja su nombre.
+// requestPath is where the instance asking for the handover leaves its name.
 func requestPath(lockPath string) string {
 	return filepath.Join(filepath.Dir(lockPath), "takeover.req")
 }
 
-// askRelease le pide a la instancia que tiene la conexión que la suelte.
-// Devuelve a quién se la pidió.
+// askRelease asks the instance that holds the connection to release it.
+// It returns who was asked.
 func askRelease(lockPath, me string) (holder, error) {
 	h, err := readHolder(lockPath)
 	if err != nil {
@@ -129,7 +129,7 @@ func askRelease(lockPath, me string) (holder, error) {
 	return h, nil
 }
 
-// takeRequest lee y borra el pedido de relevo: quién lo pidió.
+// takeRequest reads and deletes the handover request: who asked for it.
 func takeRequest(lockPath string) string {
 	p := requestPath(lockPath)
 	b, err := os.ReadFile(p)
@@ -143,9 +143,9 @@ func takeRequest(lockPath string) string {
 	return "another session"
 }
 
-// sessionLinked mira, sin abrir la sesión, si session.db tiene un
-// dispositivo vinculado. Un archivo con datos no alcanza: WhatsApp puede
-// desvincular el dispositivo y el archivo queda.
+// sessionLinked checks, without opening the session, whether session.db
+// has a linked device. A file with data is not enough: WhatsApp can
+// unlink the device and the file stays.
 func sessionLinked(path string) (bool, error) {
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {

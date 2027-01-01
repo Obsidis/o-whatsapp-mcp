@@ -34,8 +34,8 @@ jobs:
               go build -trimpath \
               -ldflags "-s -w -X github.com/obsidis/o-whatsapp-mcp/internal/mcpserver.Version=${GITHUB_REF_NAME#v}" -o "dist/$name/wa-mcp" ./cmd/wa-mcp
             cp LICENSE README.md SECURITY.md "dist/$name/"
-            # El binario enlaza libsignal (GPL-3.0) y whatsmeow (MPL-2.0):
-            # va con los textos de esas licencias y con dónde está el código.
+            # The binary links libsignal (GPL-3.0) and whatsmeow (MPL-2.0):
+            # it ships with those license texts and with where the source is.
             mkdir "dist/$name/LICENSES"
             cp "$(go list -m -f '{{.Dir}}' go.mau.fi/libsignal)/LICENSE" "dist/$name/LICENSES/GPL-3.0.txt"
             cp "$(go list -m -f '{{.Dir}}' go.mau.fi/whatsmeow)/LICENSE" "dist/$name/LICENSES/MPL-2.0.txt"

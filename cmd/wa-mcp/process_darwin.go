@@ -6,9 +6,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// processName devuelve el nombre del programa que corre con ese pid.
-// macOS no tiene /proc: se le pregunta al kernel, que da el nombre del
-// ejecutable (hasta 16 caracteres).
+// processName returns the name of the program running with that pid.
+// macOS has no /proc: the kernel is asked, and it gives the name of the
+// executable (up to 16 characters).
 func processName(pid int) (string, error) {
 	k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	if err != nil {

@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// processName devuelve el nombre del programa que corre con ese pid.
+// processName returns the name of the program running with that pid.
 func processName(pid int) (string, error) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {

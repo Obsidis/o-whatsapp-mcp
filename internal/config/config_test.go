@@ -38,7 +38,7 @@ func TestPrepareTightensExistingPermsAndKeepsContent(t *testing.T) {
 	assertPerm(t, p.Allowlist, 0o600)
 	got, _ := os.ReadFile(p.Allowlist)
 	if string(got) != "5491100000000\n" {
-		t.Fatalf("el contenido de la allowlist cambió: %q", got)
+		t.Fatalf("the allowlist content changed: %q", got)
 	}
 }
 
@@ -49,7 +49,7 @@ func assertPerm(t *testing.T, path string, want os.FileMode) {
 		t.Fatal(err)
 	}
 	if got := st.Mode().Perm(); got != want {
-		t.Errorf("%s: permisos %o, esperaba %o", path, got, want)
+		t.Errorf("%s: permissions %o, want %o", path, got, want)
 	}
 }
 
@@ -62,25 +62,25 @@ func TestSymlinksAreRefused(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(outside, 0o644); err != nil { // el umask del proceso puede haberlo cerrado
+	if err := os.Chmod(outside, 0o644); err != nil { // the process umask may have tightened it
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(dir, "sends.log")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Prepare(dir); err == nil {
-		t.Fatal("un enlace simbólico dentro de la carpeta de datos debería rechazarse")
+		t.Fatal("a symlink inside the data directory should be rejected")
 	}
 	st, _ := os.Stat(outside)
 	if st.Mode().Perm() != 0o644 {
-		t.Errorf("se tocaron los permisos de un archivo externo: %o", st.Mode().Perm())
+		t.Errorf("the permissions of an outside file were changed: %o", st.Mode().Perm())
 	}
 }
 
 func TestOddPathsAreRefused(t *testing.T) {
 	for _, name := range []string{"a?b", "a#b", "a%b"} {
 		if _, err := Prepare(filepath.Join(t.TempDir(), name)); err == nil {
-			t.Errorf("%q debería rechazarse", name)
+			t.Errorf("%q should be rejected", name)
 		}
 	}
 }

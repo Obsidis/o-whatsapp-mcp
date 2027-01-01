@@ -23,31 +23,31 @@ import (
 	"github.com/obsidis/o-whatsapp-mcp/internal/store"
 )
 
-// MediaConfig controla la conversión local de adjuntos a texto. Un
-// comando vacío deja ese tipo de adjunto sin bajar ni convertir.
+// MediaConfig controls the local conversion of attachments to text. An
+// empty command leaves that attachment kind not downloaded or converted.
 //
-// Cada comando es un programa local que recibe la ruta del archivo como
-// último argumento y escribe el texto por stdout. Lo elige quien arranca
-// el servidor, por línea de comandos; ninguna herramienta MCP puede
-// cambiarlo ni pasarle rutas.
+// Each command is a local program that receives the file path as its
+// last argument and writes the text to stdout. Whoever starts the
+// server chooses it, on the command line; no MCP tool can change it or
+// pass it paths.
 type MediaConfig struct {
-	AudioCmd []string // notas de voz y audios -> transcripción
-	ImageCmd []string // imágenes -> descripción o texto reconocido
+	AudioCmd []string // voice notes and audio -> transcription
+	ImageCmd []string // images -> description or recognized text
 
-	TmpDir          string        // carpeta privada para el archivo mientras se convierte
-	MaxAge          time.Duration // no se bajan adjuntos de mensajes más viejos
-	MaxBytes        uint64        // tamaño máximo del adjunto
-	MaxAudioSeconds uint32        // duración máxima de un audio
-	Timeout         time.Duration // tiempo máximo del comando por adjunto
-	MaxAttempts     int           // intentos antes de darlo por fallido
-	Pause           time.Duration // espera entre adjuntos: no bajar en ráfaga
-	Idle            time.Duration // espera cuando no hay nada pendiente
+	TmpDir          string        // private folder for the file while it is converted
+	MaxAge          time.Duration // attachments of older messages are not downloaded
+	MaxBytes        uint64        // maximum attachment size
+	MaxAudioSeconds uint32        // maximum audio duration
+	Timeout         time.Duration // maximum command time per attachment
+	MaxAttempts     int           // attempts before giving it up as failed
+	Pause           time.Duration // wait between attachments: no burst downloads
+	Idle            time.Duration // wait when nothing is pending
 }
 
-// Enabled informa si hay algún tipo de adjunto para convertir.
+// Enabled reports whether there is any attachment kind to convert.
 func (c MediaConfig) Enabled() bool { return len(c.AudioCmd) > 0 || len(c.ImageCmd) > 0 }
 
-// Kinds devuelve los tipos de adjunto que tienen comando configurado.
+// Kinds returns the attachment kinds that have a command configured.
 func (c MediaConfig) Kinds() []string {
 	var k []string
 	if len(c.AudioCmd) > 0 {
@@ -82,9 +82,9 @@ func (c MediaConfig) withDefaults() MediaConfig {
 }
 
 const (
-	// maxCmdOutput acota lo que se lee del comando.
+	// maxCmdOutput caps what is read from the command.
 	maxCmdOutput = 64 << 10
-	// Los datos de descarga los manda el remitente: se validan antes de guardarlos.
+	// The download data comes from the sender: it is validated before being stored.
 	maxDirectPath = 1024
 	mediaKeyLen   = 32
 
@@ -92,10 +92,10 @@ const (
 	imageMarker = "[described locally]"
 )
 
-// errMediaGone: el adjunto ya no está en los servidores de WhatsApp.
+// errMediaGone: the attachment is no longer on WhatsApp's servers.
 var errMediaGone = errors.New("media is no longer available on WhatsApp's servers")
 
-// errNotReady: sin conexión en este momento; no cuenta como intento.
+// errNotReady: not connected right now; it does not count as an attempt.
 var errNotReady = errors.New("not connected")
 
 type mediaWorker struct {
@@ -108,7 +108,7 @@ type mediaWorker struct {
 
 func (w *mediaWorker) kinds() []string { return w.cfg.Kinds() }
 
-// Resultados de procesar un adjunto.
+// Outcomes of processing an attachment.
 const (
 	OutcomeConverted = "converted"
 	OutcomeTooLarge  = "skipped: too large"
@@ -119,8 +119,8 @@ const (
 	OutcomeOffline   = "not connected to WhatsApp"
 )
 
-// step procesa a lo sumo un adjunto. did=false: no había nada pendiente
-// o no hay conexión.
+// step processes at most one attachment. did=false: nothing was pending
+// or there is no connection.
 func (w *mediaWorker) step(ctx context.Context) (did bool, err error) {
 	job, err := w.st.NextMedia(ctx, w.kinds(), w.now().Add(-w.cfg.MaxAge))
 	if err != nil || job == nil {
@@ -130,7 +130,7 @@ func (w *mediaWorker) step(ctx context.Context) (did bool, err error) {
 	return outcome != OutcomeOffline, err
 }
 
-// process baja un adjunto, lo convierte a texto y guarda el resultado.
+// process downloads an attachment, converts it to text and stores the result.
 func (w *mediaWorker) process(ctx context.Context, job *store.MediaJob) (outcome string, err error) {
 	if job.FileLength > w.cfg.MaxBytes {
 		return OutcomeTooLarge, w.st.SkipMedia(ctx, job.ChatJID, job.ID, "too large")
@@ -168,13 +168,13 @@ func (w *mediaWorker) process(ctx context.Context, job *store.MediaJob) (outcome
 	return OutcomeConverted, w.st.FinishMedia(ctx, job.ChatJID, job.ID, marker, clip(text, maxTextBytes))
 }
 
-// MediaConverter convierte adjuntos a texto solo cuando se le pide.
+// MediaConverter converts attachments to text only when asked.
 type MediaConverter struct {
 	c   *Client
 	cfg MediaConfig
 }
 
-// NewMediaConverter devuelve nil si no hay ningún comando configurado.
+// NewMediaConverter returns nil if no command is configured.
 func (c *Client) NewMediaConverter(cfg MediaConfig) *MediaConverter {
 	if !cfg.Enabled() {
 		return nil
@@ -184,8 +184,8 @@ func (c *Client) NewMediaConverter(cfg MediaConfig) *MediaConverter {
 	return &MediaConverter{c: c, cfg: cfg}
 }
 
-// sweepTmp borra los adjuntos que haya dejado una corrida interrumpida.
-// Solo la instancia con la conexión convierte, así que nadie más los usa.
+// sweepTmp deletes the attachments left behind by an interrupted run.
+// Only the instance with the connection converts, so nobody else uses them.
 func sweepTmp(dir string) {
 	if dir == "" {
 		return
@@ -194,16 +194,16 @@ func sweepTmp(dir string) {
 	for _, f := range old {
 		os.RemoveAll(f)
 	}
-	// El script de ejemplo de Whisper deja su carpeta al lado del audio.
+	// The Whisper example script leaves its folder next to the audio.
 	old, _ = filepath.Glob(filepath.Join(dir, "whisper.*"))
 	for _, f := range old {
 		os.RemoveAll(f)
 	}
 }
 
-// ConvertChat convierte, a pedido, los adjuntos pendientes más recientes
-// de un chat (o uno puntual si messageID no está vacío). Hace el trabajo
-// en el momento y devuelve qué pasó con cada uno.
+// ConvertChat converts, on demand, the most recent pending attachments
+// of a chat (or a specific one if messageID is not empty). It does the
+// work right away and returns what happened with each one.
 func (m *MediaConverter) ConvertChat(ctx context.Context, chatJID, messageID string, notBefore time.Time, limit int) ([]store.MediaResult, error) {
 	w := &mediaWorker{st: m.c.st, cfg: m.cfg, download: m.c.downloader(m.cfg), log: m.c.log, now: time.Now}
 	return w.convertChat(ctx, chatJID, messageID, notBefore, limit)
@@ -229,8 +229,9 @@ func (w *mediaWorker) convertChat(ctx context.Context, chatJID, messageID string
 	return out, nil
 }
 
-// fail anota el intento. El motivo es siempre un texto fijo: ni la salida
-// del comando ni el contenido del adjunto llegan a la base o al log.
+// fail records the attempt. The reason is always a fixed text: neither
+// the command output nor the attachment content reaches the database or
+// the log.
 func (w *mediaWorker) fail(ctx context.Context, job *store.MediaJob, reason string) error {
 	final, err := w.st.FailMedia(ctx, job.ChatJID, job.ID, reason, w.cfg.MaxAttempts)
 	if final {
@@ -239,9 +240,9 @@ func (w *mediaWorker) fail(ctx context.Context, job *store.MediaJob, reason stri
 	return err
 }
 
-// convert guarda el adjunto en un archivo privado, corre el comando con
-// esa ruta como último argumento y devuelve su stdout. El archivo se
-// borra siempre, también si el comando falla o vence el plazo.
+// convert saves the attachment to a private file, runs the command with
+// that path as its last argument and returns its stdout. The file is
+// always deleted, also if the command fails or the deadline passes.
 func convert(ctx context.Context, argv []string, tmpDir, ext string, data []byte, timeout time.Duration) (string, error) {
 	if len(argv) == 0 {
 		return "", errors.New("no command configured")
@@ -253,7 +254,7 @@ func convert(ctx context.Context, argv []string, tmpDir, ext string, data []byte
 	if _, err := rand.Read(name); err != nil {
 		return "", err
 	}
-	// El nombre lo generamos nosotros: nada del mensaje llega a la ruta.
+	// We generate the name ourselves: nothing from the message reaches the path.
 	path := filepath.Join(tmpDir, "media-"+hex.EncodeToString(name)+ext)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return "", err
@@ -262,15 +263,15 @@ func convert(ctx context.Context, argv []string, tmpDir, ext string, data []byte
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	// Sin shell: argv fijo más la ruta.
+	// No shell: fixed argv plus the path.
 	cmd := exec.CommandContext(ctx, argv[0], append(append([]string{}, argv[1:]...), path)...)
 	cmd.Dir = tmpDir
 	cmd.Stdin = nil
 	var out capped
 	cmd.Stdout = &out
 	cmd.Stderr = nil
-	// Grupo propio: al vencer el plazo se termina el programa con todo lo
-	// que haya lanzado (un script suele correr otro programa adentro).
+	// Own group: when the deadline passes, the program is killed along with
+	// everything it started (a script usually runs another program inside).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 5 * time.Second
@@ -280,7 +281,7 @@ func convert(ctx context.Context, argv []string, tmpDir, ext string, data []byte
 	return out.buf.String(), nil
 }
 
-// capped junta hasta maxCmdOutput bytes y descarta el resto.
+// capped collects up to maxCmdOutput bytes and discards the rest.
 type capped struct{ buf bytes.Buffer }
 
 func (c *capped) Write(p []byte) (int, error) {
@@ -294,9 +295,9 @@ func (c *capped) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// RunMedia convierte adjuntos pendientes a texto hasta que ctx termina.
-// Los adjuntos solo viajan de WhatsApp a esta máquina: se guarda el
-// texto y el archivo se borra.
+// RunMedia converts pending attachments to text until ctx ends.
+// Attachments only travel from WhatsApp to this machine: the text is
+// stored and the file is deleted.
 func (c *Client) RunMedia(ctx context.Context, cfg MediaConfig) {
 	cfg = cfg.withDefaults()
 	if !cfg.Enabled() {
@@ -321,21 +322,21 @@ func (c *Client) RunMedia(ctx context.Context, cfg MediaConfig) {
 	}
 }
 
-// errTooBig: el adjunto real pesa más que el máximo, diga lo que diga el
-// tamaño que declaró quien lo mandó.
+// errTooBig: the actual attachment is larger than the maximum, whatever
+// size the sender declared.
 var errTooBig = errors.New("attachment is larger than the limit")
 
-// cappedFile es el archivo temporal donde se baja un adjunto. Corta la
-// escritura al pasar el máximo: el tamaño que viene en el mensaje lo
-// elige el remitente y no alcanza para confiar.
+// cappedFile is the temporary file an attachment is downloaded to. It
+// stops writing past the maximum: the size in the message is chosen by
+// the sender and is not enough to trust.
 //
-// El archivo va en un campo con nombre y no embebido a propósito: embebido,
-// cappedFile heredaría ReadFrom de *os.File, io.Copy lo usaría y Write no
-// se llamaría nunca.
+// The file is in a named field and not embedded on purpose: embedded,
+// cappedFile would inherit ReadFrom from *os.File, io.Copy would use it
+// and Write would never be called.
 type cappedFile struct {
 	f    *os.File
-	left int64 // bytes que todavía se pueden escribir con Write
-	max  int64 // posición máxima para WriteAt
+	left int64 // bytes that can still be written with Write
+	max  int64 // maximum position for WriteAt
 }
 
 func newCappedFile(f *os.File, max int64) *cappedFile {
@@ -371,7 +372,7 @@ func (f *cappedFile) Truncate(size int64) error {
 	return f.f.Truncate(size)
 }
 
-// downloader ata la descarga a los límites de la configuración.
+// downloader ties the download to the limits in the configuration.
 func (c *Client) downloader(cfg MediaConfig) func(context.Context, store.MediaRef) ([]byte, error) {
 	return func(ctx context.Context, ref store.MediaRef) ([]byte, error) {
 		return c.downloadMedia(ctx, ref, cfg.MaxBytes, cfg.TmpDir)
@@ -408,7 +409,7 @@ func (c *Client) downloadMedia(ctx context.Context, ref store.MediaRef, maxBytes
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	// Margen para el relleno del cifrado y el código de autenticación.
+	// Margin for the encryption padding and the authentication code.
 	err = c.cli.DownloadToFile(ctx, msg, newCappedFile(tmp, int64(maxBytes)+1024))
 	var data []byte
 	if err == nil {
@@ -429,8 +430,8 @@ func (c *Client) downloadMedia(ctx context.Context, ref store.MediaRef, maxBytes
 	return data, err
 }
 
-// mediaRef arma los datos de descarga de un mensaje, o nil si no tiene
-// un adjunto que sepamos convertir.
+// mediaRef builds the download data of a message, or nil if it has no
+// attachment we know how to convert.
 func mediaRef(m *waE2E.Message) *store.MediaRef {
 	switch {
 	case m.GetAudioMessage() != nil:
