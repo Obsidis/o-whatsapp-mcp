@@ -649,17 +649,36 @@ func (s *server) sendMessage(ctx context.Context, _ *mcp.CallToolRequest, in sen
 	if err := s.senderReady(); err != nil {
 		return deny(chat.JID, err)
 	}
+	// Un destinatario de la allowlist no pasa por la vista previa, así que
+	// nadie vería el aviso de caracteres invisibles: ahí no se envía.
+	body, hidden := previewBody(in.Text)
+	if len(hidden) > 0 {
+		allowed, err := s.guard.Allowed(chat.JID)
+		if err != nil {
+			return deny(chat.JID, err)
+		}
+		if allowed {
+			return deny(chat.JID, fmt.Errorf("not sent: the text has %d invisible character(s) and this recipient skips the preview, "+
+				"so nobody would see them. Remove them and call again:\n%s", len(hidden), hiddenList(hidden)))
+		}
+	}
 	d, err := s.guard.Authorize(chat.JID, in.Text, in.Confirm, in.ConfirmToken)
 	if err != nil {
 		return deny(chat.JID, err)
 	}
 	if !d.Send {
 		_ = s.guard.LogAttempt(chat.JID, in.Text, guard.OutcomePreview, "", "")
+		warn := ""
+		if len(hidden) > 0 {
+			warn = fmt.Sprintf("WARNING: the text has %d invisible character(s). They would be sent as they are. "+
+				"The preview shows each one as ⟦U+XXXX⟧ where it sits. Tell the user which ones and where before they approve, "+
+				"or remove them and ask for a new preview:\n%s\n", len(hidden), hiddenList(hidden))
+		}
 		return text(fmt.Sprintf("NOT SENT. This is a preview and the user has to approve it.\n"+
-			"%s\n<message_to_send>\n%s\n</message_to_send>\n\n"+
+			"%s\n<message_to_send>\n%s\n</message_to_send>\n\n%s"+
 			"Show the user this exact recipient number and text. If they approve, call send_message again with "+
 			"chat=%s, the same text, confirm=true and confirm_token=%s. The token expires in %d minutes and works once.",
-			recipientLines(chat), escBody(in.Text), chat.JID, d.Token, int(guard.TokenTTL.Minutes()))), nil, nil
+			recipientLines(chat), body, warn, chat.JID, d.Token, int(guard.TokenTTL.Minutes()))), nil, nil
 	}
 
 	// Sin registro no hay envío: si sends.log no se puede escribir, el

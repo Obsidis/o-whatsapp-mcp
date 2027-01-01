@@ -252,3 +252,13 @@ func TestReadList(t *testing.T) {
 		t.Fatalf("%v %v %v", got, bad, err)
 	}
 }
+
+func TestValidateTextRejectsInvalidUTF8(t *testing.T) {
+	if err := ValidateText("hola \xff\xfe"); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("%v", err)
+	}
+	// El carácter de reemplazo escrito a propósito es texto válido.
+	if err := ValidateText("hola \uFFFD \U0001F468\u200d\U0001F469\nchau"); err != nil {
+		t.Fatal(err)
+	}
+}

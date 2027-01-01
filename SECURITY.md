@@ -38,6 +38,7 @@ Out of scope: an attacker who already runs code as your user, or who has your di
 
 - The recipient must be a phone number or JID. Names are never resolved for sending, because anyone can choose a name that matches one of your contacts.
 - Unless the recipient is in your hand-edited `allowlist.txt`, the first call only returns a preview and a one-time token bound to the exact recipient and text (5 minute lifetime).
+- The preview shows invisible characters (zero-width, text-direction, control) as `⟦U+XXXX⟧` and lists them with their position, since the text is sent as written. For an allowlisted recipient, who gets no preview, such a text is refused. Text that is not valid UTF-8 is refused.
 - Sends are rate limited (default 5 per minute) and capped at 4096 bytes of text.
 - Only users and groups can be recipients, never status broadcasts or channels.
 - Every attempt, including refused ones, is appended to `sends.log`. A send is written there before it goes out: if the log cannot be written, nothing is sent.

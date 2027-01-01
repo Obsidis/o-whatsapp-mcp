@@ -82,6 +82,141 @@ func escBody(s string) string {
 	return b.String()
 }
 
+// hiddenRune es un carácter del texto a enviar que no se ve en pantalla.
+type hiddenRune struct {
+	r         rune
+	line, col int // desde 1; col cuenta caracteres dentro de la línea
+}
+
+// maxHiddenListed acota cuántos caracteres invisibles se detallan.
+const maxHiddenListed = 20
+
+// hiddenNames nombra los más comunes; el resto se describe por su clase.
+var hiddenNames = map[rune]string{
+	0x00AD: "soft hyphen",
+	0x061C: "Arabic letter mark",
+	0x200B: "zero width space",
+	0x200C: "zero width non-joiner",
+	0x200D: "zero width joiner",
+	0x200E: "left-to-right mark",
+	0x200F: "right-to-left mark",
+	0x2028: "line separator",
+	0x2029: "paragraph separator",
+	0x202A: "left-to-right embedding",
+	0x202B: "right-to-left embedding",
+	0x202C: "pop directional formatting",
+	0x202D: "left-to-right override",
+	0x202E: "right-to-left override",
+	0x2060: "word joiner",
+	0x2066: "left-to-right isolate",
+	0x2067: "right-to-left isolate",
+	0x2068: "first strong isolate",
+	0x2069: "pop directional isolate",
+	0xFEFF: "zero width no-break space",
+}
+
+func hiddenName(r rune) string {
+	if n, ok := hiddenNames[r]; ok {
+		return n
+	}
+	switch {
+	case r >= 0xE0000 && r <= 0xE007F:
+		return "tag character"
+	case unicode.IsControl(r):
+		return "control character"
+	}
+	return "format character"
+}
+
+const (
+	zwj        = 0x200D  // une emojis compuestos y letras de varias escrituras
+	blackFlag  = 0x1F3F4 // base de las banderas de Inglaterra, Escocia y Gales
+	cancelTag  = 0xE007F
+	maxFlagTag = 6 // "gbeng", "gbsct", "usca": códigos cortos
+)
+
+// flagTagLen devuelve cuántos caracteres ocupa, después de la bandera negra,
+// la secuencia de etiquetas de una bandera de subdivisión (letras o dígitos
+// y el cierre). Cero si lo que sigue no es una. El tope de largo impide
+// usar la bandera para esconder un texto entero en etiquetas.
+func flagTagLen(rs []rune) int {
+	n := 0
+	for n < len(rs) && n < maxFlagTag &&
+		((rs[n] >= 0xE0061 && rs[n] <= 0xE007A) || (rs[n] >= 0xE0030 && rs[n] <= 0xE0039)) {
+		n++
+	}
+	if n == 0 || n >= len(rs) || rs[n] != cancelTag {
+		return 0
+	}
+	return n + 1
+}
+
+// joins informa si un ZWJ en la posición i une dos caracteres visibles que
+// no son ASCII, como en un emoji compuesto o en una ligadura.
+func joins(rs []rune, i int) bool {
+	ok := func(r rune) bool { return r > unicode.MaxASCII && !unsafeRune(r) && !unicode.IsSpace(r) }
+	return i > 0 && i+1 < len(rs) && ok(rs[i-1]) && ok(rs[i+1])
+}
+
+// previewBody arma el texto de la vista previa de un envío. Lo que se
+// envía es el texto original, así que un carácter invisible no se puede
+// reemplazar por un espacio sin más: quien aprueba vería otra cosa. Cada
+// uno queda a la vista como ⟦U+XXXX⟧ y se devuelve con su posición.
+//
+// No cuentan como invisibles los saltos de línea (\n, \r\n), la
+// tabulación, el ZWJ que une un emoji compuesto ni las etiquetas de una
+// bandera de subdivisión.
+func previewBody(s string) (string, []hiddenRune) {
+	rs := []rune(s)
+	var b strings.Builder
+	var hidden []hiddenRune
+	line, col := 1, 0
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		col++
+		switch {
+		case r == '&':
+			b.WriteString("&amp;")
+		case r == '<':
+			b.WriteString("&lt;")
+		case r == '>':
+			b.WriteString("&gt;")
+		case r == '\n':
+			b.WriteRune(r)
+			line, col = line+1, 0
+		case r == '\r' && i+1 < len(rs) && rs[i+1] == '\n':
+			col-- // parte del salto de línea
+		case r == '\t':
+			b.WriteRune(r)
+		case r == zwj && joins(rs, i):
+			b.WriteRune(r)
+		case r == blackFlag && flagTagLen(rs[i+1:]) > 0:
+			n := flagTagLen(rs[i+1:])
+			b.WriteString(string(rs[i : i+1+n]))
+			i += n
+		case unsafeRune(r):
+			fmt.Fprintf(&b, "⟦U+%04X⟧", r)
+			hidden = append(hidden, hiddenRune{r: r, line: line, col: col})
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String(), hidden
+}
+
+// hiddenList detalla los caracteres invisibles, uno por línea.
+func hiddenList(hidden []hiddenRune) string {
+	var b strings.Builder
+	for i, h := range hidden {
+		if i == maxHiddenListed {
+			fmt.Fprintf(&b, "- and %d more\n", len(hidden)-i)
+			break
+		}
+		fmt.Fprintf(&b, "- U+%04X (%s) at line %d, character %d\n", h.r, hiddenName(h.r), h.line, h.col)
+	}
+	return b.String()
+}
+
 func fmtTime(t time.Time) string {
 	if t.IsZero() {
 		return ""

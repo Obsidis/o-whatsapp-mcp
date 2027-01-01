@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -196,10 +197,13 @@ func (g *Guard) Allowed(jid string) (bool, error) {
 	return false, nil
 }
 
-// ValidateText rechaza textos vacíos o demasiado largos.
+// ValidateText rechaza textos vacíos, demasiado largos o que no son UTF-8.
 func ValidateText(text string) error {
 	if strings.TrimSpace(text) == "" {
 		return errors.New("the text is empty")
+	}
+	if !utf8.ValidString(text) {
+		return errors.New("the text is not valid UTF-8")
 	}
 	if len(text) > MaxTextLen {
 		return fmt.Errorf("the text is longer than %d bytes", MaxTextLen)

@@ -1051,3 +1051,106 @@ func TestMarkReadSharesTheRateLimit(t *testing.T) {
 		t.Fatalf("%s\n%s", out, e.log())
 	}
 }
+
+// La vista previa es lo que aprueba una persona y lo que se envía es el
+// texto original: un carácter invisible tiene que quedar a la vista.
+func TestPreviewShowsInvisibleCharacters(t *testing.T) {
+	cases := []struct {
+		name, text string
+		body       string   // cuerpo esperado de la vista previa
+		hidden     []string // "U+XXXX línea:columna"
+	}{
+		{"texto común", "hola, ¿cómo va?", "hola, ¿cómo va?", nil},
+		{"saltos de línea y tabulación", "uno\ndos\r\ntres\tfin", "uno\ndos\ntres\tfin", nil},
+		{"emoji compuesto", "lista 👨‍👩‍👧 y ❤️‍🔥", "lista 👨‍👩‍👧 y ❤️‍🔥", nil},
+		{"tono de piel y bandera", "👍🏽 🇦🇷 🏴󠁧󠁢󠁳󠁣󠁴󠁿", "👍🏽 🇦🇷 🏴󠁧󠁢󠁳󠁣󠁴󠁿", nil},
+		{"ligadura con ZWJ", "क्‍ष", "क्‍ष", nil},
+		{"espacio de ancho cero", "pa\u200bgo", "pa⟦U+200B⟧go", []string{"U+200B 1:3"}},
+		{"inversión de dirección", "ver \u202Egpj.exe", "ver ⟦U+202E⟧gpj.exe", []string{"U+202E 1:5"}},
+		{"segunda línea", "hola\nch\u2060au", "hola\nch⟦U+2060⟧au", []string{"U+2060 2:3"}},
+		{"separador de línea y control", "a\u2028b\x00c\x1b[2J", "a⟦U+2028⟧b⟦U+0000⟧c⟦U+001B⟧[2J",
+			[]string{"U+2028 1:2", "U+0000 1:4", "U+001B 1:6"}},
+		{"retorno de carro suelto", "a\rb", "a⟦U+000D⟧b", []string{"U+000D 1:2"}},
+		{"ZWJ que no une nada", "a\u200db \u200d", "a⟦U+200D⟧b ⟦U+200D⟧", []string{"U+200D 1:2", "U+200D 1:5"}},
+		{"etiquetas sin bandera", "hi\U000E0068\U000E0069", "hi⟦U+E0068⟧⟦U+E0069⟧", []string{"U+E0068 1:3", "U+E0069 1:4"}},
+		{"texto escondido detrás de una bandera", "🏴\U000E0073\U000E0065\U000E006E\U000E0064\U000E006B\U000E0065\U000E0079\U000E0073\U000E007F",
+			"", []string{"U+E0073 1:2", "U+E0065 1:3", "U+E006E 1:4", "U+E0064 1:5", "U+E006B 1:6", "U+E0065 1:7", "U+E0079 1:8", "U+E0073 1:9", "U+E007F 1:10"}},
+		{"etiquetas HTML", "<b>&</b>\u200e", "&lt;b&gt;&amp;&lt;/b&gt;⟦U+200E⟧", []string{"U+200E 1:9"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			body, hidden := previewBody(c.text)
+			if c.body != "" && body != c.body {
+				t.Errorf("cuerpo:\n got %q\nwant %q", body, c.body)
+			}
+			var got []string
+			for _, h := range hidden {
+				got = append(got, fmt.Sprintf("U+%04X %d:%d", h.r, h.line, h.col))
+			}
+			if strings.Join(got, ", ") != strings.Join(c.hidden, ", ") {
+				t.Errorf("invisibles:\n got %v\nwant %v", got, c.hidden)
+			}
+			// Nada invisible queda en la vista previa sin marcar.
+			if len(c.hidden) > 0 {
+				for _, r := range body {
+					if unsafeRune(r) && r != '\n' && r != '\t' {
+						t.Errorf("quedó U+%04X sin marcar en %q", r, body)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSendWarnsAboutInvisibleCharactersInThePreview(t *testing.T) {
+	e := setup(t, opts{})
+	const hiddenText = "te paso el alias\u202E\u200b"
+	out := e.ok("send_message", map[string]any{"chat": juan, "text": hiddenText})
+	for _, want := range []string{
+		"NOT SENT", "WARNING: the text has 2 invisible character(s)",
+		"<message_to_send>\nte paso el alias⟦U+202E⟧⟦U+200B⟧\n</message_to_send>",
+		"- U+202E (right-to-left override) at line 1, character 17",
+		"- U+200B (zero width space) at line 1, character 18",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("falta %q en:\n%s", want, out)
+		}
+	}
+	// Con el aviso a la vista, el mismo texto se puede aprobar y sale tal cual.
+	m := tokenRe.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("sin token: %s", out)
+	}
+	e.ok("send_message", map[string]any{"chat": juan, "text": hiddenText, "confirm": true, "confirm_token": m[1]})
+	if len(e.sender.sent) != 1 || e.sender.sent[0].text != hiddenText {
+		t.Fatalf("%+v", e.sender.sent)
+	}
+
+	// Un texto sin nada invisible no lleva aviso, tampoco con emojis compuestos.
+	out = e.ok("send_message", map[string]any{"chat": juan, "text": "feliz cumple 👨‍👩‍👧\n¡abrazo!"})
+	if strings.Contains(out, "WARNING") || !strings.Contains(out, "<message_to_send>\nfeliz cumple 👨‍👩‍👧\n¡abrazo!\n</message_to_send>") {
+		t.Errorf("%s", out)
+	}
+	// Muchos: la lista se corta.
+	out = e.ok("send_message", map[string]any{"chat": juan, "text": "x" + strings.Repeat("\u200b", 30)})
+	if !strings.Contains(out, "30 invisible character(s)") || !strings.Contains(out, "- and 10 more") {
+		t.Errorf("%s", out)
+	}
+}
+
+// Un destinatario de la allowlist no tiene vista previa: nadie vería el aviso.
+func TestSendToAllowlistRejectsInvisibleCharacters(t *testing.T) {
+	e := setup(t, opts{allowlist: "5491111111111\n"})
+	out := e.fail("send_message", map[string]any{"chat": juan, "text": "dale\u200b"})
+	if !strings.Contains(out, "invisible") || !strings.Contains(out, "U+200B (zero width space) at line 1, character 5") || len(e.sender.sent) != 0 {
+		t.Fatalf("%s %+v", out, e.sender.sent)
+	}
+	if !strings.Contains(e.log(), `"outcome":"denied"`) {
+		t.Errorf("el rechazo debería quedar en el log: %s", e.log())
+	}
+	// Emojis compuestos y saltos de línea siguen saliendo directo.
+	e.ok("send_message", map[string]any{"chat": juan, "text": "dale 👨‍👩‍👧\nnos vemos"})
+	if len(e.sender.sent) != 1 || e.sender.sent[0].text != "dale 👨‍👩‍👧\nnos vemos" {
+		t.Fatalf("%+v", e.sender.sent)
+	}
+}
