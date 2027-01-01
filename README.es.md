@@ -165,6 +165,8 @@ Hay un [benchmark](docs/BENCHMARK.md) en este repo (en inglés): 40 casos con at
 
 El token garantiza que se envía lo mismo que pasó por la vista previa. No prueba que una persona lo haya leído, porque un modelo puede hacer las dos llamadas solo. Esa prueba es el pedido de permiso de Claude Code, y por eso no hay que autoaprobarlo.
 
+La vista previa muestra el texto que se va a enviar. Un carácter que no se ve (un espacio de ancho cero, una inversión de dirección del texto, un carácter de control) aparece como `⟦U+XXXX⟧` en su lugar y se lista con su posición, porque el texto sale tal cual está escrito. Un destinatario de la allowlist no tiene vista previa, así que ahí un texto con esos caracteres se rechaza. Los saltos de línea y los emojis compuestos no se tocan.
+
 Cada intento, también los rechazados, se agrega a `sends.log` con destinatario, hora, resultado y un SHA-256 del texto. Un envío se anota antes de salir (`authorized`) y otra vez con su resultado; si el log no se puede escribir, no se envía nada.
 
 ## Tus datos
@@ -230,4 +232,18 @@ Inspirado en [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) (
 
 ## Licencia
 
-MIT. Copyright (c) 2026 Obsidis. Ver [LICENSE](LICENSE).
+El código de este repositorio es MIT. Copyright (c) 2026 Obsidis. Ver [LICENSE](LICENSE).
+
+Un `wa-mcp` compilado también contiene sus dependencias, y dos de ellas tienen licencias copyleft:
+
+- [`go.mau.fi/libsignal`](https://github.com/tulir/libsignal-protocol-go) es GPL-3.0. whatsmeow la necesita para el cifrado, así que queda enlazada en todos los binarios.
+- [`go.mau.fi/whatsmeow`](https://github.com/tulir/whatsmeow) y `go.mau.fi/util` son MPL-2.0.
+
+Qué implica en la práctica:
+
+- Compilarlo y usarlo vos no tiene condiciones.
+- Un binario, como conjunto, queda bajo la GPL-3.0. Si le pasás un binario a otra persona, tiene que ser bajo la GPL-3.0: incluir la licencia y darle el código fuente completo con el que se compiló. Vale para los binarios que se adjuntan a los releases de este proyecto y para los que compiles vos.
+- La licencia MIT se aplica a los archivos fuente de este repositorio. Podés reutilizarlos en otro proyecto bajo MIT, pero un programa que enlace libsignal queda en la misma situación que este.
+- Si modificás archivos propios de whatsmeow, esos cambios siguen bajo la MPL-2.0.
+
+Esto describe las licencias; no es asesoramiento legal.
